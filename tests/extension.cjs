@@ -1,0 +1,283 @@
+/* Offline end-to-end test. The temporary copy is allowed to access only
+   a synthetic .test document in addition to the release manifest's permissions.
+   That grant replaces the physical toolbar click for headless runs. */
+const {chromium}=require('playwright');
+const {strict:assert}=require('node:assert');
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+const root=path.resolve(__dirname,'..');
+const dir=fs.mkdtempSync(path.join(os.tmpdir(),'yidu-e2e-'));
+const extension=path.join(dir,'extension');
+const fixture='<html lang="en"><style>body{margin:60px auto;max-width:760px;font:22px/1.6 Georgia}video{background:#223d38;width:680px;height:360px;display:block}</style><h1>A short film</h1><p>The camera follows <b>the actor.</b></p><form><p>Private input</p></form><div class="html5-video-player"><video></video></div></html>';
+(async()=>{
+  fs.cpSync(path.join(root,'extension'),extension,{recursive:true});
+  const manifestFile=path.join(extension,'manifest.json');
+  const manifest=JSON.parse(fs.readFileSync(manifestFile,'utf8'));
+  assert.deepEqual(manifest.host_permissions,['https://api.deepseek.com/*']);
+  assert(!manifest.content_scripts);
+  if(!process.env.YIDU_EXACT){
+    manifest.host_permissions.push('https://reader.test/*');
+    fs.writeFileSync(manifestFile,JSON.stringify(manifest));
+  }
+  const context=await chromium.launchPersistentContext('',{
+    channel:'chromium',headless:true,locale:'zh-CN',viewport:{width:1100,height:820},
+    args:['--disable-background-networking','--disable-features=MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider','--disable-extensions-except='+extension,'--load-extension='+extension]
+  });
+  context.setDefaultTimeout(12000);
+  try{
+    const sw=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
+    const origin=new URL(sw.url()).href.replace(/worker\.js$/,'');
+    const errors=[];
+    context.on('weberror',e=>errors.push(e.error().message));
+    await sw.evaluate(()=>{
+      globalThis.seen=[];
+      globalThis.fetch=async (url,opts)=>{
+        const data=JSON.parse(opts.body);
+        const {inputs}=JSON.parse(data.messages[1].content);
+        if(url!=='https://api.deepseek.com/chat/completions'||opts.redirect!=='error'||!opts.headers.Authorization.startsWith('Bearer ')||
+           data.thinking.type!=='disabled'||data.model!=='deepseek-flash'||data.response_format.type!=='json_object')throw Error('Wrong wire protocol');
+        if(opts.headers.Authorization.endsWith('invalid'))return new Response('',{status:401});
+        seen.push(inputs);
+        const translations=inputs.map(x=>x.startsWith('The camera')?'镜头跟着演员移动。':x==='A short film'?'一部短片':x==='What a beautiful day!'?'今天天气真好！':'翻译 / '+x);
+        return Response.json({choices:[{message:{content:JSON.stringify({translations})}}],usage:{total_tokens:168,prompt_tokens:132,completion_tokens:36}});
+      };
+    });
+    const open=async name=>{
+      const p=await context.newPage();
+      await p.goto(origin+name+'.html');return p;
+    };
+    const settings=context.pages().find(p=>p.url()===origin+'settings.html')||await open('settings');
+    await settings.waitForSelector('#save');
+    await settings.waitForFunction(()=>document.querySelector('#stats').textContent.includes('tokens'));
+    const snap=async (p,file,locator)=>{
+      if(!process.env.YIDU_SHOTS)return;
+      const clip=locator?await p.locator(locator).boundingBox():undefined;
+      await p.screenshot({clip,path:path.join(process.env.YIDU_SHOTS,file+'.png')});
+    };
+    await snap(settings,'settings');
+    const dark=async(p,label,loc)=>{
+      await p.emulateMedia({colorScheme:'dark'});
+      await p.waitForFunction(()=>getComputedStyle(document.body).backgroundColor==='rgb(16, 26, 24)');
+      await snap(p,label+'-dark',loc);
+      await p.emulateMedia({colorScheme:'light'});
+      await p.waitForFunction(()=>getComputedStyle(document.body).backgroundColor==='rgb(246, 248, 245)');
+    };
+    await dark(settings,'settings');
+    const bad='sk-'+'example-test-invalid';
+    await settings.fill('#key',bad);await settings.click('#save');
+    await settings.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('无效'));
+    assert.equal(await sw.evaluate(async()=>!!(await chrome.storage.local.get('key')).key),false);
+    await settings.fill('#key','sk-'+'example-inert-demo');
+    await settings.click('#save');
+    await settings.waitForFunction(()=>document.querySelector('#feedback').textContent.includes('镜头跟着演员移动'));
+    assert.deepEqual(await sw.evaluate(async()=>[!!(await chrome.storage.local.get('key')).key,!!(await chrome.storage.session.get('key')).key]),[false,true]);
+    await settings.check('#remember');await settings.click('#save');
+    await settings.waitForFunction(()=>document.querySelector('#connection').textContent.includes('本机'));
+    assert.deepEqual(await sw.evaluate(async()=>[!!(await chrome.storage.local.get('key')).key,!!(await chrome.storage.session.get('key')).key]),[true,false]);
+    await settings.click('#dataTab');
+    const [backup]=await Promise.all([settings.waitForEvent('download'),settings.click('#backup')]);
+    const backupText=fs.readFileSync(await backup.path(),'utf8').replace(/^\uFEFF/,'');
+    const prefs=JSON.parse(backupText);
+    assert.equal(prefs.format,'yidu-3');
+    assert(!('key' in prefs.values) && !backupText.includes('example-inert'));
+    await settings.locator('#importFile').setInputFiles({name:'settings.json',mimeType:'application/json',buffer:Buffer.from(backupText)});
+    await settings.waitForSelector('#film');
+    await settings.click('#film');assert.match(await settings.inputValue('#glossary'),/场面调度/);
+    await settings.selectOption('#tone','film');
+    await settings.click('#save');
+    await settings.waitForFunction(()=>document.querySelector('#feedback').textContent==='设置已保存。');
+    assert.equal(await sw.evaluate(()=>seen.length),1);
+    await settings.click('#usageTab');await settings.waitForSelector('#parts progress');
+    await snap(settings,'usage');
+    console.log('PASS clean backup and import, glossary presets, tone, no redundant test on save');
+    console.log('PASS install, settings, mock 401, save, local/session isolation');
+    const bench=await open('workbench');
+    await bench.waitForFunction(()=>document.querySelector('#target').value==='zh-CN');
+    const data=Array.from({length:14},(_,i)=>(i+1)+'\n00:00:'+String(i*2).padStart(2,'0')+',050 --> 00:00:'+String(i*2+2).padStart(2,'0')+',000\n'+
+      ['The camera follows the actor.','What a beautiful day!','A short film'][i%3]).join('\n\n');
+    const beforeFile=await sw.evaluate(()=>seen.length);
+    await bench.locator('#file').setInputFiles({name:'demo.srt',mimeType:'text/plain',buffer:Buffer.from(data)});
+    await bench.waitForSelector('#rows article');
+    assert.equal(await sw.evaluate(()=>seen.length),beforeFile);
+    await bench.click('#start');
+    await bench.waitForFunction(()=>document.querySelector('#start').innerText==='已完成');
+    assert.equal(await sw.evaluate(()=>seen.length),beforeFile+1);
+    const [file]=await Promise.all([bench.waitForEvent('download'),bench.click('#download')]);
+    const srt=fs.readFileSync(await file.path(),'utf8');
+    assert.match(srt,/00:00:26,050 --> 00:00:28,000/);
+    assert.match(srt,/镜头跟着演员移动。/);
+    assert.equal((srt.match(/ --> /g)||[]).length,14);
+    await snap(bench,'file');
+    await dark(bench,'file');
+    console.log('PASS file preview without sending, batching, deduplication, download and live color scheme');
+    const page=await context.newPage();
+    await page.route('https://reader.test/**',route=>route.fulfill({contentType:'text/html; charset=utf-8',body:fixture}));
+    await page.goto('https://reader.test/');
+    const tab=await sw.evaluate(async()=>{const [t]=await chrome.tabs.query({active:true,currentWindow:true});return t.id;});
+    const popup=await context.newPage();
+    await popup.addInitScript(tab=>{
+      chrome.permissions.request=async()=>false;
+      chrome.tabs.query=async()=>[{id:tab,url:'https://reader.test/'}];
+    },tab);
+    await popup.goto(origin+'popup.html');
+    await popup.waitForFunction(()=>!document.querySelector('#page').disabled);
+    await snap(popup,'popup','body');
+    await dark(popup,'popup','body');
+    await popup.click('#openQuick');
+    await popup.fill('#quickText','What a beautiful day!');
+    await popup.click('#quickRun');
+    await popup.waitForSelector('#quickAnswer');
+    assert.equal(await popup.innerText('#quickAnswer'),'今天天气真好！');
+    const sentBefore=await sw.evaluate(()=>seen.length);
+    await popup.click('#qRetry');
+    await popup.waitForFunction(()=>!document.querySelector('#quickRun').disabled);
+    assert.equal(await sw.evaluate(()=>seen.length),sentBefore+1);
+    await snap(popup,'quick','body');
+    await popup.click('#returnHome');
+    if(process.env.YIDU_EXACT){
+      assert.deepEqual(errors,[]);
+      console.log('PASS unmodified package and popup');return;
+    }
+    await popup.click('#hover');
+    await popup.waitForSelector('#hover[aria-checked="true"]');
+    await popup.waitForSelector('#allowAuto');
+    await page.reload();
+    await popup.reload();
+    await popup.waitForSelector('#hover[aria-checked="true"]');
+    assert.equal(await popup.getAttribute('#caption','aria-checked'),'false');
+    await popup.click('#hover');
+    await popup.waitForSelector('#hover[aria-checked="false"]');
+    console.log('PASS no-grant popup restore after navigation');
+    await popup.click('#page');
+    await page.waitForSelector('p .dsrd-copy');
+    assert.equal(await page.textContent('p .dsrd-copy'),'镜头跟着演员移动。');
+    assert.equal(await page.locator('form .dsrd-copy').count(),0);
+    await popup.click('#translation');
+    await page.waitForFunction(()=>!document.body.innerText.includes('The camera'));
+    await popup.click('#bilingual');
+    await page.waitForFunction(()=>document.body.innerText.includes('The camera'));
+    await popup.click('#page');
+    await page.waitForFunction(()=>!document.querySelector('.dsrd-copy'));
+    assert.equal(await page.textContent('p'),'The camera follows the actor.');
+    const sent=await sw.evaluate(()=>seen.length);
+    await popup.click('#page');
+    await page.waitForSelector('p .dsrd-copy');
+    assert.equal(await sw.evaluate(()=>seen.length),sent);
+    await popup.click('#showReader');
+    await popup.selectOption('#style','tint');
+    await popup.waitForFunction(()=>document.getElementById('articlePreview').classList.contains('tint'));
+    const [article]=await Promise.all([popup.waitForEvent('download'),popup.click('#exportPage')]);
+    const text=fs.readFileSync(await article.path(),'utf8');
+    assert(text.includes('The camera follows')&&text.includes('一部短片')&&!text.includes('Private input'));
+    await snap(popup,'reader','body');await popup.click('#returnHome');
+    console.log('PASS injection, bilingual, original, privacy, cache');
+    await page.bringToFront();
+    await popup.locator('#file').setInputFiles({name:'example.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:00,000 --> 00:00:04,000\nWhat a beautiful day!\n')});
+    await popup.waitForFunction(()=>document.getElementById('cstat').textContent.includes('已译 1 条'));
+    await snap(popup,'active','body');await snap(page,'video');
+    await dark(popup,'active','body');
+    await popup.click('#showVideo');
+    await popup.waitForFunction(()=>!document.querySelector('#offset').disabled);
+    await popup.selectOption('#color','mint');
+    await popup.locator('#offset').press('ArrowRight');
+    await popup.waitForFunction(()=>document.querySelector('#offsetOut').textContent==='+0.1 秒');
+    await popup.locator('#panel').evaluate(el=>el.scrollTop=0);
+    await dark(popup,'styles','body');
+    await popup.click('#originalTab');
+    await popup.selectOption('#font','Georgia');
+    await popup.click('#hardShadow');
+    await popup.locator('#lift').press('ArrowRight');
+    await popup.locator('#size').press('ArrowRight');
+    await popup.click('#translationTab');
+    await popup.selectOption('#font','custom');
+    await popup.fill('#family','示例字体');
+    await popup.locator('#family').press('Enter');
+    await popup.click('#softShadow');
+    await popup.locator('#size').press('ArrowRight');
+    await popup.waitForFunction(async()=>{
+      const {video}=await chrome.storage.local.get('video');
+      return video.layers.original.font==='Georgia'&&video.layers.translation.font==='示例字体'&&video.layers.original.size===85&&video.layers.original.lift===.5&&video.layers.original.blur===0&&
+        video.layers.translation.size===105&&video.layers.translation.blur===5;
+    });
+    await popup.reload();
+    await popup.waitForFunction(()=>!document.getElementById('page').disabled);
+    await popup.click('#showVideo');
+    await popup.click('#originalTab');
+    assert.equal(await popup.inputValue('#font'),'Georgia');
+    assert.equal(await popup.inputValue('#size'),'85');
+    await popup.click('#translationTab');
+    assert.equal(await popup.inputValue('#family'),'示例字体');
+    assert.equal(await popup.inputValue('#blur'),'5');
+    console.log('PASS independent layer preferences, local font names and reload');
+    await popup.selectOption('#font','Microsoft YaHei');
+    await popup.locator('#panel').evaluate(el=>el.scrollTop=0);
+    await dark(popup,'layers','body');
+    await popup.click('#generalTab');
+    await popup.click('#resetPanel');
+    await popup.click('#returnHome');
+    await popup.click('#review');
+    await popup.waitForSelector('#lines button');
+    assert.match(await popup.innerText('#lines'),/今天天气真好/);
+    await popup.click('#allCues');
+    await popup.waitForFunction(()=>document.querySelector('#allCues').getAttribute('aria-pressed')==='true');
+    await popup.waitForSelector('#lines button');
+    assert.match(await popup.innerText('#lines'),/今天天气真好/);
+    await popup.click('#playedOnly');
+    await popup.fill('#filter','Nothing');
+    assert.equal(await popup.locator('#lines button').count(),0);
+    await popup.fill('#filter','天气');
+    await dark(popup,'history','body');
+    await popup.selectOption('#fileType','translated');
+    const [transcript]=await Promise.all([popup.waitForEvent('download'),popup.click('#download')]);
+    const translated=fs.readFileSync(await transcript.path(),'utf8');
+    assert.match(translated,/今天天气真好/);assert(!translated.includes('What a beautiful'));
+    await popup.click('#back');
+    await popup.click('#clear');
+    await popup.waitForFunction(()=>document.getElementById('clear').hidden);
+    await popup.click('#caption');
+    await popup.waitForSelector('#caption[aria-checked="false"]');
+    await page.bringToFront();
+    await page.evaluate(()=>{
+      const panel=document.createElement('div');panel.dataset.transcript='1';
+      for(let i=0;i<41;i++){
+        const row=document.createElement('p');
+        row.className='transcript-line';
+        row.textContent='00:'+String(i).padStart(2,'0')+' Example sentence '+i+'.';
+        panel.append(row);
+      }
+      document.querySelector('video').after(panel);
+    });
+    await popup.click('#caption');
+    await popup.waitForFunction(()=>document.querySelector('#cstat').textContent.includes('已译 41 条'));
+    assert.equal(await page.locator('[data-transcript] .dsrd-copy').count(),0);
+    await popup.click('#review');await popup.fill('#filter','');await popup.click('#allCues');
+    await popup.waitForFunction(()=>document.querySelectorAll('#lines button').length===41);
+    assert.match(await popup.innerText('#lines'),/Example sentence 40/);
+    await popup.click('#back');await popup.click('#caption');
+    await popup.waitForSelector('#caption[aria-checked="false"]');
+    console.log('PASS public transcript panel, complete 41-cue prefetch, no duplicate page translations');
+    const inputs=await sw.evaluate(()=>seen.flat());
+    assert(inputs.includes('What a beautiful day!')&&!inputs.includes('Private input'));
+    await popup.selectOption('#target','ja');
+    await page.waitForFunction(()=>document.querySelector('.dsrd-copy')?.lang==='ja');
+    await sw.evaluate(()=>chrome.storage.local.set({limit:1}));
+    await popup.selectOption('#target','fr');
+    await popup.waitForSelector('#retry');
+    assert.match(await popup.innerText('#message'),/提醒值/);
+    await popup.click('#translation');
+    assert(await popup.isVisible('#retry'));
+    await sw.evaluate(()=>chrome.storage.local.set({limit:0}));
+    await popup.click('#retry');
+    await page.waitForFunction(()=>document.querySelector('.dsrd-copy')?.lang==='fr');
+    console.log('PASS history, translated SRT export, daily pause and retry after display change');
+    await popup.click('#restore');
+    await page.waitForFunction(()=>!document.querySelector('.dsrd-copy'));
+    await settings.click('#usageTab');
+    await settings.click('#refreshUsage');
+    await settings.waitForFunction(()=>Number(document.querySelector('#dayCalls').innerText)>4);
+    await snap(settings,'usage');
+    assert.deepEqual(errors,[]);
+    console.log('PASS SRT, toggling captions, switching language, no uncaught errors');
+  }finally{await context.close();}
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{
+  fs.rmSync(dir,{recursive:true,force:true});
+});

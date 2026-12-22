@@ -1,0 +1,13 @@
+node_modules/
+*.zip
+*.crx
+*.pem
+.env
+.env.*
+*.log
+playwright-report/
+test-results/
+界面预览/
+使用说明.md
+.DS_Store
+Thumbs.db

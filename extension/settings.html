@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><title>双语译读 · 设置</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="icons/32.png"><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="settings.css"></head>
+<body>
+<header class="row between">
+ <div class="brand"><img src="icons/48.png" alt="">双语译读</div>
+ <span id="state" class="row"><b class="dot"></b><span id="connection">尚未连接</span></span>
+</header>
+<main>
+ <aside>
+  <div class="cover">
+   <p>DeepSeek Flash</p>
+   <h1>读原文，看双语。</h1>
+   <div class="demo" aria-hidden="true">
+    <span class="row"><i data-icon="book"></i> 双语对照</span>
+    <p>The camera follows<br>the actor.</p>
+    <strong>镜头跟着演员移动。</strong>
+   </div>
+   <svg viewBox="0 0 320 136" preserveAspectRatio="none" aria-hidden="true">
+    <circle cx="236" cy="59" r="26" fill="#f4af78"/>
+    <path d="M0 64Q64 20 149 78T320 47V136H0" fill="#498879"/>
+    <path d="M0 46Q65 35 151 88T320 62V136H0" fill="#7bb29a"/>
+    <path d="M0 103Q64 56 153 106T320 85V136H0" fill="#bedaca"/>
+    <path d="M0 131Q95 74 176 119T320 106V136H0" fill="#e7f0dc"/>
+   </svg>
+  </div>
+  <div class="tips">
+   <h2>常用操作</h2>
+   <p class="row between">翻译或还原网页 <kbd id="page">Alt + Shift + E</kbd></p>
+   <p class="row between">开关字幕翻译 <kbd id="caption">Alt + Shift + V</kbd></p>
+   <p>选中文字后右键翻译。开启「悬停翻译」后，按住 Alt 停在段落上即可看译文。</p>
+   <p>视频请开启原语言 CC，或用插件导入 SRT / VTT。没有字幕的视频需另备字幕。</p>
+   <p><a href="workbench.html" target="_blank" rel="noopener">打开字幕工作台 ↗</a></p>
+  </div>
+ </aside>
+ <div class="card">
+  <nav class="row" aria-label="设置分类">
+   <button id="connectionTab" aria-pressed="true" data-view="form">翻译设置</button>
+   <button id="usageTab" aria-pressed="false" data-view="insights">用量统计</button>
+   <button id="dataTab" aria-pressed="false" data-view="privacy">网站与数据</button>
+  </nav>
+ <form id="form">
+  <div class="row between title"><h2>连接 DeepSeek</h2><a class="row" href="https://platform.deepseek.com/api_keys" target="_blank" rel="noreferrer">管理 API 密钥 <i data-icon="link"></i></a></div>
+  <div class="row between"><label for="key">API 密钥</label><button type="button" class="link" id="forget" hidden>移除密钥</button></div>
+  <input id="key" type="password" placeholder="输入以 sk- 开头的密钥" autocomplete="off" spellcheck="false" maxlength="203">
+  <label class="remember row"><input type="checkbox" id="remember">在这台电脑上记住密钥</label>
+  <p id="risk" class="muted small"></p>
+  <div class="fields">
+   <div><label for="target">默认目标语言</label><select id="target"></select></div>
+   <div><label for="mode">默认显示方式</label><select id="mode">
+    <option value="bilingual">双语对照</option><option value="translation">仅看译文</option>
+   </select></div>
+  </div>
+  <div class="row between tone"><label for="tone">默认翻译风格</label><select id="tone"></select></div>
+  <details id="advanced"><summary>模型与术语表</summary>
+   <label for="model">官方模型 ID</label><input id="model" type="text" spellcheck="false" value="deepseek-flash" maxlength="74">
+   <p class="muted small">固定使用 api.deepseek.com，默认关闭思考模式。更换模型可能影响费用和速度。</p>
+   <label for="glossary">术语表</label>
+   <textarea id="glossary" rows="4" placeholder="每行一组，例如&#10;blocking=场面调度&#10;dolly shot=移动摄影" maxlength="12000" spellcheck="false"></textarea>
+   <div class="row between transfer">
+     <button class="link" type="button" id="loadTerms">导入 TXT / TSV</button>
+     <button class="link" type="button" id="saveTerms">导出术语表</button>
+     <button class="link" type="button" id="film">加入影视示例</button>
+     <input type="file" id="termsFile" accept=".tsv,.txt" hidden>
+   </div>
+   <p class="small muted">每行一组「原文=译名」，只发送匹配的词条，每批最多 50 组。保存后请重新开启翻译。</p>
+  </details>
+  <details id="budget"><summary>每日用量提醒 <span id="today"></span></summary>
+   <label for="limit">达到以下 tokens 数后暂停新翻译</label>
+   <input id="limit" type="number" min="0" max="1000000000" step="1" value="0" inputmode="numeric">
+   <p class="muted small">0 表示不限。按本机自然日统计本插件的用量。已发出的请求、自动重试和连接测试仍可能计费。</p>
+  </details>
+  <button type="submit" id="save"><span id="saveLabel">测试连接并保存</span> <i data-icon="arrow"></i></button>
+  <p id="feedback" role="status" aria-live="polite"></p>
+  <p class="muted small">首次连接、更换密钥或模型时会翻译一句示例。翻译内容直接发往 DeepSeek，按你的 API 用量计费。请勿在敏感页面启用。</p>
+  <div class="usage row between"><span>累计用量</span><span id="stats"></span></div>
+ </form>
+  <section id="insights" hidden>
+   <div class="row between title"><h2>API 用量</h2><button id="refreshUsage" class="link">刷新</button></div>
+   <div class="numbers">
+    <div><span>今日 tokens</span><b id="dayTokens">0</b></div>
+    <div><span>今日成功请求</span><b id="dayCalls">0</b></div>
+    <div><span>近 7 天 tokens</span><b id="weekTokens">0</b></div>
+   </div>
+   <div class="row between chartHead"><b>近 7 天</b><span class="muted small" id="allowance"></span></div>
+   <div id="chart"></div>
+   <h3>今日用量分布</h3><div id="parts"></div>
+   <p id="io" class="muted small"></p>
+   <p class="small muted">按本机日期统计当前扩展收到的 API 用量，无页面地址或原文。实际费用以 DeepSeek 账单为准。</p>
+   <button class="link" id="report">导出近期用量 CSV</button>
+  </section>
+  <section id="privacy" hidden>
+   <h2>自动翻译的网站</h2>
+   <p>在网页的扩展弹窗中打开「网站规则」，选择要自动启用的功能。网站规则会优先于悬停与字幕的全局开关。请仅在可信网站开启自动翻译。</p>
+   <div id="sites"></div>
+   <h3>翻译缓存</h3>
+   <div class="row between"><span class="small muted" id="cache"></span><button class="link" id="clearCache">清空后台缓存</button></div>
+   <p>已打开页面里的译文与字幕回看会保留到关闭翻译。手动保存的字幕进度可在字幕工作台单独清除。</p>
+   <h3>设置备份</h3>
+   <p>备份默认语言、显示方式、模型、风格、用量提醒和术语。请妥善保存含私人术语的文件。密钥、授权、用量和字幕均不导出。</p>
+   <div class="row transfer"><button id="backup" class="link">导出设置 JSON</button><button id="restoreBackup" class="link">从文件导入</button>
+   <input type="file" id="importFile" accept=".json" hidden></div>
+   <p id="dataMsg" role="status"></p>
+  </section>
+ </div>
+</main>
+<footer>双语译读 3.0.1  ·  外观跟随系统  ·  快捷键可在 Chrome 扩展程序的「键盘快捷键」中修改。</footer>
+<script type="module" src="settings.js"></script>
+</body></html>

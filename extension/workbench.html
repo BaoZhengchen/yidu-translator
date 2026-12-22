@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><title>字幕工作台 · 双语译读</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="icons/32.png"><link rel="stylesheet" href="base.css"><link rel="stylesheet" href="workbench.css">
+</head>
+<body>
+<header class="row between">
+  <div class="brand"><img src="icons/48.png" alt="">双语译读 <span>字幕工作台</span></div>
+  <button id="settings" class="link row"><i data-icon="settings"></i>设置与用量</button>
+</header>
+<main>
+  <aside>
+    <h1>翻译字幕文件</h1>
+    <input type="file" id="file" hidden accept=".srt,.vtt">
+    <button id="pick"><i data-icon="file"></i><b id="filename">选择或拖入字幕</b><span id="meta">SRT / VTT · UTF-8 · 最大 2 MB</span></button>
+    <button id="paste" class="link" aria-haspopup="dialog">粘贴带时间码的文字稿</button>
+    <div class="row between"><label for="target">目标语言</label><select id="target"></select></div>
+    <button class="primary" id="start" disabled>开始翻译</button>
+    <p id="info" role="status">点击翻译或重译后才会将字幕分批发送到 DeepSeek，按 API 用量计费。</p>
+
+    <div class="divider"></div>
+    <div class="row between"><label for="type">导出格式</label>
+      <select id="type">
+        <option value="srt">双语 SRT</option><option value="translated">仅译文 SRT</option>
+        <option value="vtt">双语 VTT</option><option value="vttTranslated">仅译文 VTT</option>
+        <option value="txt">双语 TXT</option>
+      </select>
+    </div>
+    <button class="outline" id="download" disabled>导出字幕</button>
+    <p>导出完整时间轴，未译的条目保留原文。</p>
+
+    <div class="divider"></div>
+    <div class="row between"><h3>本机进度</h3><button class="link" id="clear" hidden>清空</button></div>
+    <p id="saved" role="status">未保存</p>
+    <div class="row local">
+      <button class="outline" id="save" disabled>保存进度</button>
+      <button class="outline" id="restore" disabled>恢复进度</button>
+    </div>
+    <p>仅手动保存一份，含原文与译文，存放在此浏览器本机，未经加密。关闭前请保存或导出。</p>
+  </aside>
+  <section aria-label="字幕对照">
+    <div class="row between heading"><h2>字幕对照</h2><span id="count">未选择文件</span></div>
+    <progress value="0" max="1" id="bar" aria-label="已译进度"></progress>
+    <div id="empty">
+      <div class="frame"><i data-icon="video"></i></div>
+      <h2>从一份字幕开始</h2><p>导入后可对照检索、修改译文，或只翻译选中的几句。</p>
+      <button class="link" id="demo">载入示例字幕</button>
+    </div>
+    <div id="tools" hidden>
+      <div class="row filters">
+        <input type="search" id="search" placeholder="搜索原文或译文" aria-label="搜索原文或译文">
+        <select id="filter" aria-label="筛选字幕">
+          <option value="all">全部字幕</option><option value="pending">待翻译</option><option value="done">已翻译</option>
+          <option value="locked">已锁定</option><option value="long">译文过长</option>
+        </select>
+        <button class="outline" id="redo" disabled>重译所选</button>
+      </div>
+      <div class="row between summary">
+        <label class="row"><input id="selectPage" type="checkbox">选本页</label>
+        <span id="result"></span>
+        <button id="deselect" class="link" hidden>取消选择</button>
+      </div>
+      <p id="help">手动修改后自动锁定。重译跳过锁定项，继续翻译只补空白。</p>
+    </div>
+    <div id="none" hidden>未找到匹配的字幕。<button class="link" id="reset">清除筛选</button></div>
+    <div id="rows" hidden></div>
+    <div id="pages" class="row between" hidden>
+      <button id="prev" class="outline">上一页</button><span id="index"></span><button id="next" class="outline">下一页</button>
+    </div>
+  </section>
+</main>
+<dialog id="transcript" aria-labelledby="pasteTitle">
+  <h2 id="pasteTitle">粘贴带时间码的文字稿</h2>
+  <p>请粘贴你有权使用的文字。时间码可与文字同行或独占一行，支持分秒、时分秒、小数和方括号。</p>
+  <textarea id="transcriptText" autofocus autocomplete="off" spellcheck="false" aria-label="带时间码的文字稿" placeholder="0:02&#10;The door opens.&#10;[0:05.250] Wait for me!&#10;00:00:08 He turns."></textarea>
+  <p>每条结束时间取下一条的起点，末条时长按 2 秒估算。导入仅在本机预览，点击翻译后才会发送文字。</p>
+  <p class="error" id="pasteError" role="alert"></p>
+  <div class="row"><button class="outline" id="cancelPaste">取消</button><button class="primary" id="previewPaste">导入预览</button></div>
+</dialog>
+<template id="line">
+  <article>
+    <div class="stamp"><input type="checkbox" class="select"><small></small><time></time></div>
+    <div class="pair">
+      <p class="original" dir="auto"></p>
+      <b class="translation" dir="auto"></b>
+      <div class="editor" hidden>
+        <textarea rows="2" dir="auto" maxlength="6000" placeholder="输入译文，留空可恢复待翻译"></textarea>
+        <div class="row">
+          <button class="primary apply" title="Ctrl + Enter">保存并锁定</button>
+          <button class="cancel link" title="Esc">取消</button>
+        </div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="edit link">修改</button>
+      <button class="again link">重译</button>
+      <button class="lock link"></button>
+      <small class="long" hidden>长行</small>
+    </div>
+  </article>
+</template>
+<script src="captions.js"></script><script type="module" src="workbench.js"></script>
+</body>
+</html>
