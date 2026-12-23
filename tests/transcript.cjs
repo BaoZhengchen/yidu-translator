@@ -18,7 +18,8 @@ async function main() {
     const errors = [], external = [];
     page.on('pageerror', error => errors.push(error.message));
     await page.route('**/*', route => {
-      if (!route.request().isNavigationRequest() || route.request().url() !== 'https://video.test/watch?v=one') {
+      if (!route.request().isNavigationRequest() ||
+          !['https://video.test/watch?v=one', 'https://www.youtube.com/watch?v=fixture'].includes(route.request().url())) {
         external.push(route.request().url());
         return route.abort();
       }
@@ -187,6 +188,80 @@ async function main() {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log('PASS public transcript lists, fractional clocks, visibility, privacy, confidence and lifecycle');
+
+    await assert.rejects(run(() => openYiduTranscript()), /桌面版/);
+    // Synthetic watch page. The offline context intercepts this URL just as
+    // it intercepts video.test above. Every other request is blocked.
+    await page.goto('https://www.youtube.com/watch?v=fixture');
+    await page.addScriptTag({ path: path.join(__dirname, '../extension/transcript.js') });
+    await run(() => {
+      document.querySelector('main').innerHTML =
+        '<ytd-watch-flexy video-id="fixture"><video></video>' +
+        '<button id="expand">more</button>' + // unrelated expander
+        '<button>Show transcript</button>' +
+        '<ytd-watch-metadata><div id="description">' +
+        '<button aria-label="Subscribe">Show transcript</button>' +
+        '<a href="/bad"><button>Show transcript</button></a>' +
+        '<button hidden>Show transcript</button>' +
+        '<button disabled>Show transcript</button>' +
+        '<button aria-disabled="true">Show transcript</button>' +
+        '<button>More related videos</button>' +
+        '<div id="description-inline-expander"></div></div></ytd-watch-metadata>' +
+        '<ytd-engagement-panel-section-list-renderer target-id="engagement-panel-searchable-transcript" ' +
+        'visibility="ENGAGEMENT_PANEL_VISIBILITY_HIDDEN" style="height:3px"></ytd-engagement-panel-section-list-renderer>' +
+        '</ytd-watch-flexy>';
+      window.clicks = [];
+      window.description = document.querySelector('#description-inline-expander');
+      window.panel = document.querySelector('[target-id]');
+      window.displayed = () => panel.setAttribute('visibility', 'ENGAGEMENT_PANEL_VISIBILITY_EXPANDED');
+      window.hide = () => panel.setAttribute('visibility', 'ENGAGEMENT_PANEL_VISIBILITY_HIDDEN');
+      window.button = (name, value, action) => {
+        const control = document.createElement('button');
+        control.id = name;
+        control.textContent = value;
+        control.onclick = action;
+        description.replaceChildren(control);
+        return control;
+      };
+      document.addEventListener('click', e => clicks.push(e.target.id || 'wrong'), true);
+    });
+    await assert.rejects(run(() => openYiduTranscript()), /视频说明/);
+    assert.deepEqual(await run(() => clicks), []);
+    await run(() => {
+      button('expand', '…more', () => {
+        setTimeout(() => {
+          const shown = button('open', '', () => setTimeout(displayed, 20));
+          shown.setAttribute('aria-label', 'Show transcript');
+        }, 20);
+      });
+    });
+    const results = await run(() => Promise.all([openYiduTranscript(), openYiduTranscript()]));
+    assert.match(results[0], /已打开/);
+    assert.equal(results[0], results[1]);
+    assert.match(await run(() => openYiduTranscript()), /已打开/);
+    assert.deepEqual(await run(() => clicks), ['expand', 'open'], 'At most one click per intended control');
+    assert.equal(await run(() => window.scrollY), 0);
+    for (const label of ['显示转写文稿', '顯示轉錄稿']) {
+      await page.evaluate(label => {
+        hide();
+        button('show', label, displayed);
+      }, label);
+      assert.match(await run(() => openYiduTranscript()), /已打开/);
+    }
+    await run(() => {
+      hide();
+      button('expand', '更多', () => {
+        history.replaceState({}, '', '/watch?v=other');
+        button('wrong-video', 'Show transcript', displayed);
+      });
+    });
+    await assert.rejects(run(() => openYiduTranscript()), /加载完成/);
+    await run(() => history.replaceState({}, '', '/shorts/fixture'));
+    await assert.rejects(run(() => openYiduTranscript()), /桌面版/);
+    assert.deepEqual(await run(() => clicks), ['expand', 'open', 'show', 'show', 'expand']);
+    assert.deepEqual(errors, []);
+    assert.deepEqual(external, []);
+    console.log('PASS user-triggered transcript helper, watch page boundaries, duplicate calls and safe fallback');
   } finally {
     await browser.close();
   }

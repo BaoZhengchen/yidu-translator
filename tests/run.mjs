@@ -10,6 +10,6 @@ function run(args,extra={}){
 }
 for(const file of readdirSync(new URL('../extension/',import.meta.url)).filter(p=>p.endsWith('.js')))run(['--check','extension/'+file]);
 run(['--test','tests/engine.mjs','tests/export.mjs']);
-for(const file of ['page','reader','hover','captions','video-options','layers','transcript','full-track','workbench','sites','memory','extension'])run(['tests/'+file+'.cjs'],{YIDU_EXACT:''});
+for(const file of ['page','reader','hover','captions','video-options','layers','line-fit','recording-replay','transcript','full-track','workbench','sites','memory','youtube-flow','extension'])run(['tests/'+file+'.cjs'],{YIDU_EXACT:''});
 run(['tests/extension.cjs'],{YIDU_EXACT:'1',YIDU_SHOTS:''});
 console.log('All offline suites passed.');

@@ -1,6 +1,6 @@
 {
   "name": "yidu-translator",
-  "version": "3.0.1",
+  "version": "3.0.2",
   "description": "Independent Chrome extension for bilingual reading and subtitle editing using your own DeepSeek API key.",
   "private": true,
   "type": "module",

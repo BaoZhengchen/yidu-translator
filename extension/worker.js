@@ -159,6 +159,7 @@ async function dispatch(m,sender){
     config.target=m.target;
     if(m.kind==='timeline'){
       config.usageKind='caption';
+      config.urgent=m.context?.urgent===true;
       config.before=String(m.context?.before||'').slice(-180);
       config.after=String(m.context?.after||'').slice(0,180);
     }
@@ -167,6 +168,11 @@ async function dispatch(m,sender){
   // Never grant settings operations to a content script.
   if(!['popup.html','settings.html','workbench.html'].some(p=>sender.url===chrome.runtime.getURL(p))) throw Error('仅限扩展界面。');
   if(m.action==='status') return status(m.tab);
+  if(m.action==='openTranscript'&&sender.url===chrome.runtime.getURL('popup.html')){
+    const response=await send(m.tab,{action:'openTranscript'}).catch(()=>null);
+    if(!response||response.failure)throw Error(response?.failure||'请重新打开字幕开关。');
+    return response;
+  }
   if(m.action==='resume'&&sender.url===chrome.runtime.getURL('popup.html'))return resume(m.tab,true);
   if(m.action==='memory'){
     const {askedForMemory=false}=await local.get('askedForMemory');

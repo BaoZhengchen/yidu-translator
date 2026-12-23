@@ -52,7 +52,8 @@ const { chromium } = require('playwright');
     });
     await wait(() => waiting.length === 2);
     assert.deepEqual(await run(() => [sent[0].texts[0], sent[0].context.before, sent[0].context.after]),
-      ['Line 47.', 'Line 46.', 'Line 50.']);
+      ['Line 47.', 'Line 46.', 'Line 48.']);
+    assert.deepEqual(await run(() => sent[0].texts), ['Line 47.'], 'the current cue does not wait for the rest of the prefetch batch');
     assert.deepEqual(await run(() => [cap.status().totalCues, cap.status().readyCues, cap.status().fullTrack,
       cap.timeline().length, cap.history().length]), [930, 0, true, 930, 1]);
     await run(() => { cap.seek(801 * 4 + .1); waiting.shift().finish(); });
@@ -103,7 +104,7 @@ const { chromium } = require('playwright');
     assert.deepEqual(await run(() => {
       cap.clearTimeline();
       return [cc.style.opacity, cap.status().external, cap.status().totalCues, cap.timeline().length];
-    }), ['0.8', '', 0, 0]);
+    }), ['0', '', 0, 0]);
     await wait(() => sent.at(-1).kind === 'caption');
     assert.equal(await run(() => sent.at(-1).texts[0]), 'Website CC.');
 

@@ -1,8 +1,8 @@
 (() => {
   'use strict';
 
-  // Only the rendered text and timestamps of an already open transcript.
-  // No clicks, scrolling, player internals, network calls or background tabs.
+  // The passive reader only reads rendered timestamps and text. Opening the
+  // YouTube panel is a separate command invoked explicitly from the popup.
   const YT = 'transcript-segment-view-model,yt-transcript-segment-view-model,ytd-transcript-segment-renderer';
   const YT_PANEL = 'ytd-transcript-segment-list-renderer,transcript-segment-list-view-model,' +
     'ytd-transcript-renderer,transcript-view-model,ytd-engagement-panel-section-list-renderer';
@@ -167,6 +167,85 @@
     // Ignore seeks and incidental tracking parameters on the same video.
     return [location.pathname, ...ids, location.hash.startsWith('#/') ? location.hash.split('?')[0] : ''].join('|');
   }
+
+  const MANUAL = '请在视频说明里点「显示转写文稿」。没有此入口时可开启 CC 或导入字幕文件。';
+  const SHOW = /^(?:show transcript|显示转写文稿|显示文字稿|显示转录稿|顯示轉錄稿|顯示文字稿|顯示轉寫文稿)$/i;
+  const MORE = /^(?:\.{3}\s*)?(?:more|show more|expand description|更多|显示更多|顯示更多|展开|展開|展开说明|展開說明)$/i;
+  const DESCRIPTION = 'ytd-watch-metadata #description, ytd-watch-metadata #description-inline-expander, ' +
+    'ytd-video-secondary-info-renderer #description, ytd-video-description-transcript-section-renderer';
+  const CONTROLS = ':is(' + DESCRIPTION + ') :is(button, tp-yt-paper-button, [role="button"])';
+  const OPEN_PANEL = 'ytd-engagement-panel-section-list-renderer[target-id="engagement-panel-searchable-transcript"]' +
+    '[visibility$="_EXPANDED"]';
+
+  function transcriptControl(scope, expand) {
+    for (const node of scope.querySelectorAll(CONTROLS)) {
+      if (!visible(node) || node.matches(':disabled') ||
+          node.closest('a, [href], [disabled], [aria-disabled=true], ytd-comments, ytd-comment-thread-renderer') ||
+          node.querySelector('a, [href]')) continue;
+      const label = clean(node.getAttribute('aria-label') || node.innerText).normalize('NFKC');
+      if (!expand && SHOW.test(label)) return node;
+      if (expand && node.id === 'expand' && MORE.test(label) &&
+          !node.closest('[aria-expanded=true], ytd-text-inline-expander[is-expanded]')) return node;
+    }
+  }
+
+  // Listen for one UI transition. A timeout never causes a second click.
+  function onChange(scope, read) {
+    const immediate = read();
+    if (immediate) return Promise.resolve(immediate);
+    return new Promise(resolve => {
+      const done = value => { clearTimeout(timeout); observer.disconnect(); resolve(value); };
+      const observer = new MutationObserver(() => {
+        const value = read();
+        if (value) done(value);
+      });
+      const timeout = setTimeout(() => done(read()), 1500);
+      observer.observe(scope, { childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ['visibility', 'hidden', 'style', 'aria-hidden', 'aria-label', 'disabled'] });
+    });
+  }
+
+  async function openPanel() {
+    const id = new URL(location.href).searchParams.get('v');
+    if (window.top !== window || !['https://www.youtube.com', 'https://youtube.com'].includes(location.origin) ||
+        location.pathname !== '/watch' || !id || !/^[\w-]{1,64}$/.test(id)) {
+      throw Error('请在 YouTube 桌面版视频播放页使用。');
+    }
+    const video = videoOnPage();
+    const scope = video?.closest('ytd-watch-flexy') || document.querySelector('ytd-watch-flexy:not([hidden])');
+    const route = routeKey();
+    const checkPage = () => {
+      if (document.hidden || !scope?.isConnected || !video?.isConnected || !scope.contains(video) ||
+          scope.closest(SKIP) || (scope.getAttribute('video-id') || id) !== id || routeKey() !== route) {
+        throw Error('请等当前视频加载完成后再试。');
+      }
+    };
+    const opened = () => [...scope.querySelectorAll(OPEN_PANEL + ',' + YT)].some(node => visible(node));
+    checkPage();
+    if (opened()) return '文字稿已打开。';
+    let button = transcriptControl(scope, false);
+    if (!button) {
+      const expand = transcriptControl(scope, true);
+      if (!expand) throw Error(MANUAL);
+      expand.click();
+      await onChange(scope, () => opened() || transcriptControl(scope, false));
+      checkPage();
+      if (opened()) return '文字稿已打开。';
+      button = transcriptControl(scope, false);
+    }
+    if (!button) throw Error(MANUAL);
+    button.click();
+    const shown = await onChange(scope, opened);
+    checkPage();
+    if (!shown) throw Error('尚未检测到文字稿。' + MANUAL);
+    return '已打开 YouTube 文字稿，正在识别时间码。';
+  }
+
+  let opening;
+  globalThis.openYiduTranscript = async function () {
+    if (!opening) opening = openPanel().finally(() => { opening = null; });
+    return opening;
+  };
 
   globalThis.createTranscriptReader = function createTranscriptReader({ onTimeline, onClear }) {
     let controller, observer, timer, heartbeat, video, media, route, holder;

@@ -4,7 +4,7 @@ import {downloadRows,saveText} from './files.js';
 import {features,siteOrigin,readerDefaults,videoDefaults,tones,hosts,remembered,ordinaryTab} from './preferences.js';
 let selectedLayer='general',layers=globalThis.yiduLayers.normalize(),fullTrack=true,whole=false;
 let siteOverride=false,canRemember=false,permission={flags:{},granted:false,asked:false};
-let origin='',rule=[],reader={...readerDefaults},video={...videoDefaults},currentPanel='';
+let youtube=false,origin='',rule=[],reader={...readerDefaults},video={...videoDefaults},currentPanel='';
 let tab,ready=false,allowed=false,busy=false,state=null,mode='bilingual',error='';
 const openSettings=()=>chrome.runtime.openOptionsPage();
 for(const id of ['settings','connect','usage'])$(id).onclick=openSettings;
@@ -42,8 +42,10 @@ function display(next=state){
     $('cstat').textContent='实时字幕 · 已译 '+c.done+' 条';
   }
   $('load').disabled=busy||!allowed;
-  $('review').hidden=!c?.enabled;
-  $('historyCount').textContent='已记录 '+(c?.historyCount||0)+' 条 ›';
+  $('captionActions').hidden=$('review').hidden=!c?.enabled;
+  $('openTranscript').hidden=!(youtube && c?.enabled && c.fullTrack && !c.file && !c.totalCues);
+  if($('openTranscript').hidden)$('transcriptStatus').hidden=true;
+  $('historyCount').textContent=($('openTranscript').hidden?'已记录 ':'')+(c?.historyCount||0)+' 条 ›';
   $('hstat').textContent=state?.hover?.enabled?'按住 Alt 悬停 · 已译 '+state.hover.done+' 段':'按住 Alt，指向要翻译的段落';
   $('clear').hidden=!c?.file;
   $('format').hidden=!!c?.file;
@@ -89,6 +91,17 @@ for(const id of features)$(id).onclick=()=>{
   return updated;
 };
 $('retry').onclick=()=>change('refresh');
+$('openTranscript').onclick=async()=>{
+  const msg=$('transcriptStatus');
+  msg.hidden=false;msg.classList.remove('error');msg.textContent='正在查找视频说明中的文字稿…';
+  $('openTranscript').disabled=true;
+  try{
+    const {message}=await call('openTranscript',{tab});
+    msg.textContent=message;
+    display(await call('status',{tab}));
+  }catch(e){msg.textContent=e.message;msg.classList.add('error');}
+  finally{$('openTranscript').disabled=false;}
+};
 $('clear').onclick=()=>change('clearFile');
 $('load').onclick=()=>ready?$('file').click():openSettings();
 $('file').onchange=async()=>{
@@ -106,6 +119,7 @@ async function init(){
   const [current]=await chrome.tabs.query({active:true,currentWindow:true});
   tab=current?.id;
   origin=siteOrigin(current?.url);
+  youtube=/^https:\/\/(www\.)?youtube\.com\/watch\?/.test(current?.url||'');
   canRemember=ordinaryTab(current);
   allowed=!!tab && /^https?:/.test(current.url||'') && !/^https?:\/\/(?:chromewebstore\.google\.com|chrome\.google\.com\/webstore)/i.test(current.url);
   if(tab)chrome.action.setBadgeText({tabId:tab,text:''}).catch(()=>{});

@@ -112,7 +112,7 @@ const { chromium } = require('playwright');
     await run(() => cap.selectTrack(-1));
     assert.deepEqual(await run(() => [
       cap.status().trackIndex, cap.status().canOffset, en.mode, fr.mode, cc.style.opacity
-    ]), [-1, false, 'showing', 'disabled', '0.7']);
+    ]), [-1, false, 'hidden', 'disabled', '0']);
     await wait(() => overlay()?.text === '译 Website line.');
     assert.deepEqual(await run(() => {
       options({ offset: 10 });
@@ -157,7 +157,7 @@ const { chromium } = require('playwright');
     await wait(() => overlay()?.text === '译 Fourth.');
     assert.deepEqual(await run(() => cap.history().map(r => r.translation)),
       ['译 First.', '译 Second.', '译 Third.', '译 Fourth.']);
-    assert.deepEqual(await run(() => calls.flat()), ['First.', 'Second.', 'Third.', 'Fourth.']);
+    assert.deepEqual(await run(() => calls.flat()), ['First.', 'Second.', 'Fourth.', 'Third.']);
     await run(() => cap.stop());
     assert.deepEqual(await run(() => errors), []);
     assert.deepEqual(exceptions, []);

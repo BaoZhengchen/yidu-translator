@@ -43,37 +43,118 @@
     }
     return result.join(',');
   }
+  // Choose one reading band for each language. The original stays in its own
+  // band even before the translated cue arrives, independent of text length.
+  function place(lines,top,min,max,gap,height){
+    let cursor=top;
+    for(const line of lines){
+      line.desired=cursor-height*line.config.lift/100;
+      line.y=clamp(line.desired,min,max-line.height,cursor);
+      cursor+=line.height+gap;
+    }
+    if(lines.length<2)return;
+    let [a,b]=lines;
+    // Allow a deliberate top/bottom separation to override the group order.
+    // When the controls are close, keep the selected order to avoid flicker.
+    if(b.desired+b.height+gap<=a.desired)[a,b]=[b,a];
+    const advance=a.height+gap;
+    if(b.y>=a.y+advance)return;
+    const y=!a.config.lift?a.y:!b.config.lift?b.y-advance:(a.y+b.y-advance)/2;
+    a.y=clamp(y,min,max-advance-b.height,min);
+    b.y=a.y+advance;
+  }
+
+  // Thin text on a busy image needs edge contrast when the backdrop is
+  // transparent. Paint behind the fill and respect the user's "no shadow".
+  function edge(config,ink,background,px){
+    if(!config.opacity||background>=70)return '0 transparent';
+    const [r,g,b]=ink.slice(1).match(/../g).map(x=>parseInt(x,16));
+    const outline=.21*r+.72*g+.07*b>135?'0,0,0':'255,255,255';
+    const alpha=config.opacity/100*(1-background/70);
+    return Math.max(1,px*.085)+'px rgba('+outline+','+alpha+')';
+  }
+
   const previous=new WeakMap();
   function style({box,original,translation,options,size,first,second,rect,preview=false}){
-    const layers=normalize(options.layers);
-    const key=JSON.stringify([options,layers,size,rect.height,rect.top,rect.bottom,first,second]);
+    const key=JSON.stringify([options,size,rect.left,rect.width,rect.height,rect.top,rect.bottom,
+      innerWidth,innerHeight,first,second,preview]);
     if(previous.get(box)===key)return;
-    previous.set(box,key);
-    const separate=layers.original.lift||layers.translation.lift;
+    const left=preview?rect.left:Math.max(0,rect.left);
+    const right=preview?rect.right:Math.min(innerWidth,rect.right);
+    const upper=preview?rect.top:Math.max(0,rect.top);
+    const lower=preview?rect.bottom:Math.min(innerHeight,rect.bottom);
+    if(right<=left||lower<=upper)return;
+    const layers=normalize(options.layers);
+    const separate=!!(layers.original.lift||layers.translation.lift);
     const bg='rgba(8,12,18,'+options.background/100+')';
-    Object.assign(box.style,{display:'inline-flex',flexDirection:layers.reverse?'column-reverse':'column',
-      alignItems:'center',verticalAlign:'bottom',boxSizing:'border-box',fontSize:size+'px',
-      backgroundColor:separate?'transparent':bg,padding:separate?'0':'.18em .48em',
-      textShadow:'none',lineHeight:'1.33',borderRadius:'.35em'});
-    const lines=[[original,layers.original,first],[translation,layers.translation,second]];
-    for(const [el,config,text] of lines){
-      const px=size*config.size/100;
-      Object.assign(el.style,{display:text?'block':'none',maxWidth:'100%',boxSizing:'border-box',
-        color:config.ink||palette[options.color]||palette.warm,fontSize:px+'px',fontWeight:String(config.weight),
-        fontFamily:family(config.font),textShadow:shadow(config,px),transform:'none',borderRadius:'.28em',
-        backgroundColor:separate?bg:'transparent',padding:separate?'.05em .42em':'0'});
+    const width=Math.max(1,Math.floor((right-left)*.94));
+    const height=lower-upper;
+    const pad=Math.min(Math.ceil(size*.15),height*.045);
+    const gap=Math.min(Math.ceil(size*.075),height*.05);
+    const lines=[
+      {el:original,config:layers.original,text:first},
+      {el:translation,config:layers.translation,text:second}
+    ];
+    if(!first){original.style.display='none';lines.shift();}
+    if(layers.reverse)lines.reverse();
+    const maxHeight=height-2*pad-(lines.length-1)*gap;
+    const requested=lines.reduce((n,line)=>n+size*line.config.size/100*1.32,0);
+    const unit=size*Math.min(1,maxHeight/requested);
+    const inset=Math.min(unit*.47,width*.055);
+    const available=Math.max(1,width-2*inset-1);
+    const visible=lines.filter(line=>line.text);
+    const splitBackground=separate||!second;
+    Object.assign(box.style,{display:'inline-block',position:preview?'absolute':'relative',
+      verticalAlign:'bottom',boxSizing:'border-box',fontSize:size+'px',padding:'0',
+      width:width+'px',maxWidth:'none',whiteSpace:'nowrap',overflowWrap:'normal',
+      backgroundColor:splitBackground?'transparent':bg,borderRadius:'.35em',
+      textShadow:'none',lineHeight:'1',translate:'none'});
+    let total=2*pad+(lines.length-1)*gap;
+    for(const line of lines){
+      const {el,config,text}=line;
+      line.px=unit*config.size/100;
+      line.height=Math.floor(line.px*1.32*64)/64;
+      total+=line.height;
+      if(!text){el.style.display='none';continue;}
+      line.ink=config.ink||palette[options.color]||palette.warm;
+      Object.assign(el.style,{display:'block',position:'absolute',left:'50%',top:'0',
+        width:'max-content',maxWidth:'none',whiteSpace:'nowrap',overflowWrap:'normal',
+        wordBreak:'normal',boxSizing:'border-box',textAlign:'center',
+        fontFamily:family(config.font),fontSize:line.px+'px',fontWeight:String(config.weight),
+        color:line.ink,lineHeight:line.height+'px',paintOrder:'stroke fill',
+        transform:'none',transformOrigin:'center',borderRadius:'.27em',
+        backgroundColor:splitBackground?bg:'transparent',padding:splitBackground?'0 '+inset+'px':'0'});
     }
-    // Clamp independent vertical offsets to the visible part of the player.
-    const min=preview?rect.top:Math.max(0,rect.top);
-    const max=preview?rect.bottom:Math.min(innerHeight,rect.bottom);
-    const places=lines.map(([el,cfg,text])=>{
-      if(!text)return null;
-      const b=el.getBoundingClientRect();
-      if(!b.height)return null;
-      const top=clamp(b.top-rect.height*cfg.lift/100,min,Math.max(min,max-b.height),b.top);
-      return {el,top,height:b.height,delta:top-b.top};
-    });
-    for(const place of places)if(place)place.el.style.transform='translateY('+place.delta.toFixed(2)+'px)';
+    box.style.height=total+'px';
+    const top=clamp(lower-rect.height*options.bottom/100-total,upper,lower-total,upper);
+    place(lines,top+pad,upper+pad,lower-pad,gap,rect.height);
+
+    // Use actual shaping (including fallback fonts) and batch DOM reads. Short
+    // lines retain the exact requested size. Only the oversized row shrinks.
+    const padding=splitBackground?2*inset:0;
+    const measure=line=>line.el.getBoundingClientRect().width-padding;
+    for(const line of visible)line.natural=measure(line);
+    for(const line of visible){
+      if(line.natural<=available)continue;
+      const floor=Math.min(14,line.px);
+      line.px=Math.max(floor,line.px*available/line.natural);
+      line.el.style.fontSize=line.px+'px';
+    }
+    for(const line of visible)if(line.natural>available)line.natural=measure(line);
+    const wide=Math.max(0,...visible.map(line=>line.natural));
+    box.style.width=Math.min(width,Math.ceil(wide+2*inset))+'px';
+    const bounds=box.getBoundingClientRect();
+    if(!bounds.height)return;
+    box.style.translate=((left+right-bounds.left-bounds.right)/2)+'px '+(top-bounds.top)+'px';
+    for(const {el,config,px,y,natural,ink} of visible){
+      // A cue may still exceed the available width at the readability floor.
+      // Keep every glyph without another wrap, horizontal scroll or ellipsis.
+      const scale=Math.min(1,available/Math.max(1,natural));
+      Object.assign(el.style,{top:(y-top)+'px',transform:'translateX(-50%) scaleX('+scale+')',
+        textShadow:shadow(config,px),webkitTextStroke:edge(config,ink,options.background,px)});
+    }
+    if(document.fonts.status==='loaded')previous.set(box,key);
+    else previous.delete(box);
   }
   globalThis.yiduLayers={normalize,palette,fonts,safeName};
   globalThis.styleYiduCaptions=style;

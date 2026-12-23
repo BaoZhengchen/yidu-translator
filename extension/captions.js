@@ -40,6 +40,19 @@
   }
 
   const normalize = text => String(text || '').replace(/[\u200b\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
+  // Breaks inserted by the player are layout hints, not translation units.
+  function oneLine(parts) {
+    let text = '';
+    for (const source of parts) {
+      const part = normalize(source);
+      if (!part || part === text || text.endsWith(' ' + part)) continue;
+      if (!text || part.startsWith(text + ' ')) { text = part; continue; }
+      const join = /[\p{Script=Han}ぁ-ヿ，。；！？、]$/u.test(text) &&
+        /^[\p{Script=Han}ぁ-ヿ]/u.test(part);
+      text += (join || /^[.,!?;:，。；！？、…]/.test(part) ? '' : ' ') + part;
+    }
+    return text;
+  }
   const entities = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'", nbsp: ' ', lrm: '', rlm: '' };
   function cueText(cue) {
     if (typeof cue.original === 'string') return normalize(cue.original);
@@ -211,7 +224,7 @@
     let enabled = false, mode = 'bilingual', target = 'zh-CN', done = 0, source = '';
     let video = null, player = null, track = null, selected = null, file = null, media = '';
     let options = videoOptions(), canOffset = false, watched = [];
-    let timer = 0, frame = 0, nextScan = 0, lastDom = 0, generation = 0, lastStatus = '';
+    let timer = 0, frame = 0, settleTimer = 0, boundaryTimer = 0, nextScan = 0, lastDom = 0, generation = 0, lastStatus = '';
     let blocked = false, batches = 0, lastRequest = 0;
     let fullTrack = false, explicitlyRequested = false, playbackStarted = false, sheet = null;
     const cache = new Map(), pending = new Set(), stable = new Map(), hidden = new Map();
@@ -219,6 +232,45 @@
     const records = [], byText = new Map();
     const layer = makeOverlay();
     const observer = new MutationObserver(schedule);
+    let guard = null, guardedPlayer = null;
+    const maskId = 'yidu-' + Math.random().toString(36).slice(2);
+    const CC = CAPTIONS + ',' + LEAVES;
+    const replacement = new MutationObserver(records => {
+      if (!enabled || frame) return;
+      for (const r of records) {
+        if ([...r.addedNodes, ...r.removedNodes].some(n =>
+          n.nodeType === 1 && (n.matches(CC) || n.querySelector(CC)))) {
+          schedule();
+          break;
+        }
+      }
+    });
+    function guardNative(root) {
+      if (root === guardedPlayer && (!root || root.getAttribute('data-yidu-player') === maskId)) return;
+      replacement.disconnect();
+      if (guardedPlayer?.getAttribute('data-yidu-player') === maskId) guardedPlayer.removeAttribute('data-yidu-player');
+      guardedPlayer = root;
+      if (!root) {
+        if (guard) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== guard);
+        guard = null;
+        return;
+      }
+      // Clip at the player boundary even during replacement or site opacity
+      // changes, without hiding the DOM text from innerText and layout APIs.
+      if (!guard) {
+        guard = new CSSStyleSheet();
+        guard.replaceSync('[data-yidu-player="'+maskId+'"] :is('+CC+'){clip-path:inset(100%) !important;pointer-events:none !important;}');
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets,guard];
+      }
+      root.setAttribute('data-yidu-player', maskId);
+      replacement.observe(root, { childList:true, subtree:true });
+    }
+    function atBoundary(cues, nearby, time) {
+      if (video.paused || video.ended || video.playbackRate <= 0) return;
+      const next = Math.min(cues[nearby.nextIndex]?.startTime ?? Infinity, ...nearby.active.map(cue => cue.end));
+      const ms = (next - time) * 1000 / video.playbackRate;
+      if (ms >= 0 && ms <= 180) boundaryTimer = setTimeout(tick, Math.max(5, Math.ceil(ms)));
+    }
     function availableTracks() {
       if (!video) return [];
       const declared = new Map(Array.from(video.querySelectorAll('track'), el => [el.track, el.readyState]));
@@ -313,6 +365,7 @@
       if (state !== lastStatus) { lastStatus = state; api.changed(); }
     }
     function cancelQueue() {
+      clearTimeout(settleTimer);clearTimeout(boundaryTimer);
       generation++;
       pending.clear();
       stable.clear();
@@ -439,7 +492,7 @@
       if (!video.paused && !video.ended && !video.muted && video.volume > 0 && video.currentTime > 0) playbackStarted = true;
       return explicitlyRequested || !!file?.name || !api.isAutomatic?.() || playbackStarted;
     }
-    function takeBatch(plan, priority) {
+    function takeBatch(plan, priority, playingNow) {
       const { jobs, rows } = plan;
       if (!jobs.length || plan.ready === rows.length) return null;
       if (priority !== plan.priority) {
@@ -454,7 +507,10 @@
       let size = 0;
       // Favor quick first paint, then choose a sentence or a silence near the end of each batch.
       const urgent = jobs[i].row.index === priority;
-      for (; i < jobs.length && batch.length < (urgent ? 6 : 12); i++) {
+      // Send the cue already on screen alone. The second slot can translate
+      // upcoming material without making this cue wait for a long JSON reply.
+      const limit = urgent ? (playingNow ? 1 : 4) : 12;
+      for (; i < jobs.length && batch.length < limit; i++) {
         const job = jobs[i], prior = batch.at(-1);
         if (!available(job) || size + job.text.length > 3000) break;
         if (prior && batch.length >= (urgent ? 3 : 8) &&
@@ -466,6 +522,7 @@
       const before = rows[batch[0].row.position - 1]?.original || '';
       const after = rows[batch.at(-1).row.position + 1]?.original || '';
       return { batch, context: {
+        urgent:urgent && playingNow,
         before: before.slice(-180).replace(/^[\uDC00-\uDFFF]/, ''),
         after: after.slice(0, 180).replace(/[\uD800-\uDBFF]$/, '')
       } };
@@ -507,7 +564,7 @@
       if (blocked || !permittedToPrefetch()) return;
       const priority = nearby.active[0]?.index ?? nearby.nextIndex;
       while (batches < 2) {
-        const next = takeBatch(plan, priority);
+        const next = takeBatch(plan, priority, nearby.active.length > 0);
         if (!next) break;
         sendTrackBatch(next);
       }
@@ -541,8 +598,15 @@
           stable.set(line, item);
         }
         item.last = time;
-        // Ignore ephemeral fragments as a live caption grows one word at a time.
-        if (now - item.since < (/[.?!。？！…]$/.test(line) ? 110 : 220)) continue;
+        // Stable sentence snapshots can go straight to the worker. Coalesce
+        // word-by-word changes without adding a full polling interval.
+        const first = !lastRequest || now - lastRequest >= 400;
+        const settle = /[.?!。？！…]["'”’]?$/.test(line) ? 0 : first && line.length > 18 ? 30 : first ? 60 : 135;
+        const left = settle - (now - item.since);
+        if (left > 0 && !cache.has(line)) {
+          settleTimer = setTimeout(tick, left);
+          continue;
+        }
         item.row ||= remember(line, item.start, time, true);
         if (item.row) item.row.end = Math.max(item.row.end, time);
         ready.push(line);
@@ -551,21 +615,30 @@
         translateNearby(ready, matched, matched.language);
         return;
       }
-      // A second line can disappear before the first network call finishes. Batch briefly queued
-      // lines into the next request; late translations go to history, never onto an unrelated line.
       for (const line of ready) {
         if (line.length <= 600 && !sameLanguage(line, target, '')) waiting.set(line, now);
       }
       for (const [line, seen] of waiting) {
-        if (cache.has(line) || pending.has(line) || now - seen > 2200 || waiting.size > 5) waiting.delete(line);
+        if (cache.has(line) || pending.has(line) || now - seen > 2200 || waiting.size > 5 ||
+            (line !== lines[0] && lines[0]?.startsWith(line + ' '))) waiting.delete(line);
       }
-      if (waiting.size) translate([...waiting.keys()], '', 520);
+      if (!waiting.size || blocked || batches >= 2) return;
+      const delay = 125 - (now - lastRequest);
+      if (delay > 0) { settleTimer = setTimeout(tick, delay); return; }
+      // Prioritize the newest cue. Older queued fragments only fill a free
+      // slot after the currently visible cue has gone out.
+      const urgent = ready.filter(line => waiting.has(line));
+      if (urgent.length) {
+        translate(urgent, '', 0);
+        for (const line of urgent) waiting.delete(line);
+      }
+      if (waiting.size && batches < 2) translate([...waiting.keys()], '', 0);
     }
     function watchLines(nodes) {
       if (nodes.length === watched.length && nodes.every((node, i) => node === watched[i])) return;
       observer.disconnect();
       watched = nodes;
-      for (const node of nodes) observer.observe(node, { childList: true, characterData: true, subtree: true });
+      for (const node of nodes) observer.observe(node, { childList: true, characterData: true, subtree: true, attributes:true, attributeFilter:['style','hidden','aria-hidden'] });
     }
     function dim(nodes) {
       for (const [node, saved] of hidden) {
@@ -576,7 +649,7 @@
         hidden.delete(node);
       }
       for (const node of nodes) {
-        if (hidden.has(node)) continue;
+        if (hidden.has(node) && node.style.opacity === '0' && node.style.getPropertyPriority('opacity') === 'important') continue;
         hidden.set(node, { value: node.style.opacity, priority: node.style.getPropertyPriority('opacity') });
         node.style.setProperty('opacity', '0', 'important');
       }
@@ -622,6 +695,7 @@
         }
       }
       if (track) hideNative(track);
+      for (const t of tracks) if (t.mode === 'showing') hideNative(t);
     }
     function selectTrack(index) {
       if (!enabled || !video?.isConnected || mediaChanged()) throw new Error('请先在当前视频上开启字幕翻译。');
@@ -658,15 +732,24 @@
 
     function readDom() {
       if (!player) return { nodes: [], lines: [] };
-      let nodes = Array.from(player.querySelectorAll(CAPTIONS));
-      if (!nodes.length) nodes = Array.from(player.querySelectorAll(LEAVES));
-      nodes = nodes.filter(n => n.getClientRects().length && getComputedStyle(n).visibility === 'visible'
-        && (hidden.has(n) || getComputedStyle(n).opacity !== '0') && !nodes.some(p => p !== n && p.contains(n)));
-      const lines = nodes.flatMap(node => {
-        const rows = Array.from(node.querySelectorAll('.caption-visual-line'));
-        return rows.length ? rows.map(row => row.innerText) : (node.innerText || '').split('\n');
+      let nodes = [...player.querySelectorAll(CAPTIONS)];
+      if (!nodes.length) nodes = [...player.querySelectorAll(LEAVES)];
+      nodes = nodes.filter(n => n.getClientRects().length && getComputedStyle(n).visibility === 'visible' &&
+        (hidden.has(n) || getComputedStyle(n).opacity !== '0') && !nodes.some(p => p !== n && p.contains(n)));
+      const rows = nodes.flatMap(node => {
+        const visual = [...node.querySelectorAll('.caption-visual-line')];
+        return visual.length ? visual.filter(row => row.getClientRects().length).map(row => row.innerText) :
+          (node.innerText || '').split('\n');
       });
-      return { nodes, lines: [...new Set(lines.map(normalize).filter(Boolean))].slice(-5) };
+      const unique = [...new Set(rows.map(normalize).filter(Boolean))].slice(-5);
+      const foreign = unique.filter(value => !sameLanguage(value, target, ''));
+      const local = unique.filter(value => sameLanguage(value, target, '') && /\p{L}/u.test(value));
+      // Recognize a pre-existing bilingual pair only across clearly distinct
+      // scripts. Never mistake a purely numeric continuation for a translation.
+      const paired = foreign.length && local.length && /^(zh|ja|ko)/.test(target) &&
+        foreign.some(value => /\p{Script=Latin}/u.test(value)) && local.every(value => !/^[[(【]/.test(value));
+      const sentence = oneLine(paired ? foreign : unique);
+      return { nodes, lines:sentence?[sentence]:[], paired:paired?oneLine(local):'' };
     }
 
     function switchVideo(next) {
@@ -674,8 +757,13 @@
         playbackStarted = false;
         explicitlyRequested = false;
       }
+      if (video !== next) {
+        video?.textTracks.removeEventListener('change', schedule);
+        next?.textTracks.addEventListener('change', schedule);
+      }
       restoreTrack();
       watchLines([]);
+      guardNative(null);
       dim([]);
       layer.hide();
       reset();
@@ -691,9 +779,10 @@
     }
 
     function tick() {
+      clearTimeout(settleTimer);clearTimeout(boundaryTimer);
       if (!enabled) return;
       const now = Date.now();
-      if (document.hidden) { stable.clear(); layer.hide(); dim([]); return; }
+      if (document.hidden) { stable.clear(); layer.hide(); return; }
       if (now >= nextScan || (video && (!video.isConnected || mediaChanged()))) {
         nextScan = now + 1000;
         const next = file && video?.isConnected ? video : bestVideo() || (video?.isConnected ? video : null);
@@ -708,23 +797,30 @@
       }
       const rect = video.getBoundingClientRect();
       if (video.seeking || !videoVisible(video) || area(rect) < rect.width * rect.height * .16 || !rect.width || !rect.height) {
-        stable.clear(); layer.hide(); dim([]); notify(); return;
+        stable.clear(); layer.hide(); notify(); return;
       }
-      const { nodes, lines } = readDom();
+      guardNative(player);
+      const { nodes, lines, paired } = readDom();
+      dim(nodes);
       let current = [], indexed = null;
       const time = video.currentTime;
       const custom = !!(file || selected || (fullTrack && availableTracks().some(t => t.cues?.length)));
-      watchLines(custom ? [] : nodes);
+      watchLines(!custom || file?.external ? nodes : []);
       if (!custom && (lines.length || (nodes.length && now - lastDom < 5000))) {
         if (sheet) reset();
         canOffset = false;
         source = player.matches('.html5-video-player') ? 'YouTube CC' :
           player.matches('.bpx-player-container,.bilibili-player-video-wrap') ? '哔哩哔哩' : '播放器字幕';
         if (lines.length) lastDom = now;
+        for (const t of availableTracks()) if (t.mode === 'showing') hideNative(t);
         current = lines;
-        observeLines(lines, now, time);
+        if (paired) {
+          indexed = [paired];
+          const item = remember(lines[0],time,time+.25,true);
+          if(item)item.translation=paired;
+        } else observeLines(lines, now, time);
       } else {
-        stable.clear();
+        if (!file?.external) stable.clear();
         chooseTrack();
         const cues = file ? file.cues : track?.cues;
         canOffset = !!cues?.length;
@@ -733,23 +829,36 @@
           source = file ? (file.external || '本地字幕') : '视频字幕轨' + (language ? ' · ' + language : '');
           // Avoid floating-point underflow on a seek to the exact starting millisecond.
           const nearby = nearTime(cues, Math.round((time - options.offset) * 1e6) / 1e6);
+          atBoundary(cues, nearby, time - options.offset);
           const plan = indexTrack(file || track, cues, language);
-          for (const cue of nearby.active) {
-            const row = remember(cue.original, cue.start, cue.end);
-            const entry = plan.byIndex.get(cue.index);
-            if (row && entry?.translation) row.translation = entry.translation;
-          }
-          current = nearby.active.map(cue => cue.original);
-          if (fullTrack && plan.rows.length) {
-            indexed = nearby.active.map(cue => plan.byIndex.get(cue.index)?.translation || cue.original);
-            source += plan.ready === plan.rows.length ? ' · 全轨完成' :
-              blocked ? ' · 预译暂停' : permittedToPrefetch() ? ' · 全轨预译' : ' · 等待播放';
-            prefetch(plan, nearby);
+          // Fragmentary web transcripts often cover only the visible list.
+          // Continue live CC outside that range instead of losing the speaker.
+          const liveGap = file?.external && !nearby.active.length && lines.length && !options.offset;
+          if (liveGap) {
+            source += ' · 实时补译';
+            current = lines;
+            if (paired) indexed = [paired]; else observeLines(lines, now, time);
+            if (fullTrack && plan.rows.length && batches < 1 &&
+                (paired || cache.has(lines[0]) || sameLanguage(lines[0],target,''))) prefetch(plan,nearby);
           } else {
-            indexed = nearby.active.map(cue => plan.byIndex.get(cue.index)?.translation || cache.get(cue.original) || cue.original);
-            const needs = current.filter((text, i) => !plan.byIndex.get(nearby.active[i].index)?.translation);
-            const ahead = nearby.ahead.filter((text, i) => !plan.byIndex.get(nearby.nextIndex + i)?.translation);
-            translateNearby(needs, { ...nearby, ahead }, language);
+            stable.clear();
+            for (const cue of nearby.active) {
+              const row = remember(cue.original, cue.start, cue.end);
+              const entry = plan.byIndex.get(cue.index);
+              if (row && entry?.translation) row.translation = entry.translation;
+            }
+            current = nearby.active.map(cue => cue.original);
+            if (fullTrack && plan.rows.length) {
+              indexed = nearby.active.map(cue => plan.byIndex.get(cue.index)?.translation || '');
+              source += plan.ready === plan.rows.length ? ' · 全轨完成' :
+                blocked ? ' · 预译暂停' : permittedToPrefetch() ? ' · 全轨预译' : ' · 等待播放';
+              prefetch(plan, nearby);
+            } else {
+              indexed = nearby.active.map(cue => plan.byIndex.get(cue.index)?.translation || cache.get(cue.original) || '');
+              const needs = current.filter((text, i) => !plan.byIndex.get(nearby.active[i].index)?.translation);
+              const ahead = nearby.ahead.filter((text, i) => !plan.byIndex.get(nearby.nextIndex + i)?.translation);
+              translateNearby(needs, { ...nearby, ahead }, language);
+            }
           }
         } else {
           if (sheet) reset();
@@ -757,24 +866,26 @@
         }
       }
 
-      const rendered = indexed || current.map(text => cache.get(text) || text);
-      const translated = rendered.filter((line, i) => line !== current[i]);
-      const hasTranslation = translated.length > 0;
-      const replace = custom || !lines.length || hasTranslation;
-      if (!current.length || !replace) {
-        layer.hide();
-        dim(custom && canOffset ? nodes : []);
-      } else {
-        const first = hasTranslation && mode === 'bilingual' ? current.join('\n') : '';
-        // Do not repeat an untranslated rolling line beneath its original while the request is in flight.
-        const visible = layer.show(video, rect, first, (first ? translated : rendered).join('\n'), options);
-        dim(visible ? nodes : []);
-      }
+      // One renderer, one original row, one translated row. Never borrow the
+      // original as a stand-in for a pending translation. Keep the original
+      // anchored while a response is in flight, and never pause the player.
+      const rendered = indexed || current.map(text => cache.get(text) || (sameLanguage(text,target,'') ? text : ''));
+      const complete = rendered.length && rendered.every(Boolean);
+      const combined = complete ? oneLine(rendered) : '';
+      const raw = oneLine(current);
+      const first = mode === 'bilingual' && raw !== combined ? raw : '';
+      if (!first && !combined) layer.hide();
+      else layer.show(video, rect, first, combined, options);
       notify();
     }
 
     function schedule() {
       if (!frame && enabled) frame = requestAnimationFrame(() => { frame = 0; tick(); });
+    }
+    function onMedia(event) {
+      if (event.target !== video) return;
+      if (event.type === 'seeking') { layer.hide(); waiting.clear(); stable.clear(); }
+      if (event.type !== 'timeupdate' || canOffset) schedule();
     }
     function rescan() { nextScan = 0; schedule(); }
     function start() {
@@ -785,7 +896,8 @@
       window.addEventListener('resize', rescan);
       document.addEventListener('visibilitychange', rescan);
       document.addEventListener('fullscreenchange', rescan);
-      document.addEventListener('seeked', schedule, true);
+      for (const type of ['seeked','seeking','ratechange','playing','loadedmetadata','timeupdate'])
+        document.addEventListener(type, onMedia, true);
       timer = setInterval(tick, 140);
       refresh();
     }
@@ -800,7 +912,8 @@
       window.removeEventListener('resize', rescan);
       document.removeEventListener('visibilitychange', rescan);
       document.removeEventListener('fullscreenchange', rescan);
-      document.removeEventListener('seeked', schedule, true);
+      for (const type of ['seeked','seeking','ratechange','playing','loadedmetadata','timeupdate'])
+        document.removeEventListener(type, onMedia, true);
       switchVideo(null);
       notify();
     }

@@ -86,10 +86,12 @@ export async function request(texts,kind,config,key,record=()=>{},valid=()=>true
 // Short-lived, in-memory LRU. A service-worker restart discards the cache.
 export function buildEngine(record,send=request){
   let epoch=0, busy=0;
-  const pending=new Map(),cache=new Map(),waiting=[];
+  const pending=new Map(),cache=new Map(),waiting=[],foreground=[];
+  // Reserve one of the three slots for a live subtitle or a foreground
+  // request, even while other tabs are translating long documents.
   function pump(){
-    while(busy<3 && waiting.length){
-      const job=waiting.shift();
+    while(busy<3 && (foreground.length || busy<2 && waiting.length)){
+      const job=foreground.shift()||waiting.shift();
       busy++;
       job().finally(()=>{busy--;pump();});
     }
@@ -106,7 +108,7 @@ export function buildEngine(record,send=request){
       if(!force&&cache.has(id))return cache.get(id);
       if(pending.has(id))return pending.get(id);
       const promise=new Promise((resolve,reject)=>{
-        waiting.push(async()=>{
+        (config.urgent?foreground:waiting).push(async()=>{
           try{
             if(epoch!==generation)throw Error('设置已更新，请重试。');
             const values=await send(texts,kind,config,key,record,()=>generation===epoch);
@@ -147,7 +149,7 @@ export function buildEngine(record,send=request){
         }catch(e){fresh.forEach(x=>x.reject(e));}
         finally{if(epoch===generation)fresh.forEach(x=>pending.delete(x.id));}
       };
-      if(kind==='page')waiting.push(job);else waiting.unshift(job);
+      if(kind==='page'||config.usageKind==='file')waiting.push(job);else foreground.push(job);
       pump();
     }
     return Promise.all(promises);

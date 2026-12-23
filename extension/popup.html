@@ -24,7 +24,11 @@
  <button id="caption" title="记住开关状态。自动恢复时会将检测到的字幕发往 DeepSeek。" class="action row" role="switch" aria-checked="false" disabled>
   <i data-icon="video"></i><span><strong>视频字幕</strong><small id="cstat">请先打开播放器的 CC 字幕</small></span><span class="switch"></span>
  </button>
- <button id="review" class="row between" hidden><span>回看与导出</span><span id="historyCount"></span></button>
+ <div id="captionActions" class="row" hidden>
+  <button id="review" class="row between" hidden><span>回看与导出</span><span id="historyCount"></span></button>
+  <button id="openTranscript" title="尝试打开 YouTube 视频说明中的文字稿，按已载入字幕预译，可能产生整片费用" hidden>打开文字稿预译</button>
+ </div>
+ <p id="transcriptStatus" role="status" hidden></p>
  <div class="file row between">
   <button id="load" class="row link"><i data-icon="file"></i><span id="fname">导入本地字幕</span></button>
   <a id="format" href="workbench.html" target="_blank" rel="noopener">字幕工作台 ↗</a><button id="clear" hidden>移除</button>

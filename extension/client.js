@@ -103,6 +103,18 @@
     if(m?.scope!=='yidu-tab'||sender.id!==chrome.runtime.id)return;
     try{
       if(m.action==='status'){reply(snapshot());return;}
+      if(m.action==='openTranscript'){
+        const status=caption.status();
+        if(!status.enabled||!config.fullTrack||status.file)throw Error('请先启用视频字幕和整轨预译。');
+        globalThis.openYiduTranscript().then(message=>{
+          if(caption.status().enabled&&config.fullTrack){
+            caption.setFullTrack(true);
+            transcripts.refresh();
+          }
+          reply({message});
+        }).catch(e=>reply({failure:e.message}));
+        return true;
+      }
       if(m.action==='timeline'){reply({rows:caption.timeline()});return;}
       if(m.action==='history'){reply({rows:caption.history()});return;}
       if(m.action==='paragraphs'){reply({rows:page.history()});return;}

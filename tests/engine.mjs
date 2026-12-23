@@ -70,3 +70,21 @@ test('timeline keeps two identical lines in different contexts and preserves ord
     {...settings,before:'Which way?',after:'Are you sure?'},simulated),['右边。','对。']);
   assert.equal(sent,1);
 });
+test('an on-screen caption can start while two background batches are blocked',async()=>{
+  const sent=[],release=[];
+  const e=buildEngine(()=>{},async texts=>{
+    sent.push(texts[0]);
+    if(texts[0].startsWith('bulk'))await new Promise(r=>release.push(r));
+    return texts;
+  });
+  const all=['bulk1','bulk2','bulk3'].map(t=>e.translate([t],'page',settings,simulated));
+  const now=e.translate(['now'],'caption',settings,simulated);
+  assert.deepEqual(sent,['bulk1','bulk2','now']);
+  await now;
+  release.shift()();
+  await all[0];
+  await new Promise(r=>setImmediate(r));
+  assert.equal(sent[3],'bulk3');
+  release.forEach(r=>r());
+  await Promise.all(all);
+});
