@@ -79,7 +79,7 @@ async function exercise(context) {
     const [script] = scripts;
     assert.equal(script.id, 'yidu-opted-sites');
     assert.deepEqual(script.matches.sort(), origins.map(origin => origin + '/*').sort());
-    assert.deepEqual(script.js, ['page.js', 'hover.js', 'layer-styles.js', 'transcript.js', 'captions.js', 'client.js', 'auto.js']);
+    assert.deepEqual(script.js, ['page.js', 'hover.js', 'layer-styles.js', 'transcript.js', 'preload.js', 'captions.js', 'client.js', 'auto.js']);
     assert.equal(script.runAt, 'document_idle');
     assert.equal(script.allFrames, false);
     assert.equal(script.persistAcrossSessions, true);

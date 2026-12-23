@@ -26,7 +26,7 @@
  </button>
  <div id="captionActions" class="row" hidden>
   <button id="review" class="row between" hidden><span>回看与导出</span><span id="historyCount"></span></button>
-  <button id="openTranscript" title="尝试打开 YouTube 视频说明中的文字稿，按已载入字幕预译，可能产生整片费用" hidden>打开文字稿预译</button>
+  <button id="openTranscript" title="读取当前视频可用的文字稿并分批翻译，按 API 用量计费" hidden>预译整片</button>
  </div>
  <p id="transcriptStatus" role="status" hidden></p>
  <div class="file row between">
@@ -76,6 +76,10 @@
   <div id="generalSettings">
   <label>整轨预译 <input type="checkbox" id="fullTrack" checked></label>
   <p id="trackHelp"></p>
+  <div id="autoTranscriptBox" hidden>
+   <label>YouTube 自动预读文字稿<input type="checkbox" id="autoTranscript"></label>
+   <p class="muted small">开启后，在 YouTube 看视频时会尝试打开并读取文字稿，包括尚未播放的部分，按 API 用量计费。</p>
+  </div>
   <label>字幕轨道<select id="track"><option value="-1">自动识别</option></select></label>
   <label>整体字号<input type="range" id="videoScale" min="70" max="160" step="5"><output id="videoOut"></output></label>
   <label>上下对调<input type="checkbox" id="swap"></label>

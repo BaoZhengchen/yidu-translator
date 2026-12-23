@@ -2,9 +2,10 @@
   'use strict';
 
   // The passive reader only reads rendered timestamps and text. Opening the
-  // YouTube panel is a separate command invoked explicitly from the popup.
+  // YouTube panel is controlled separately by the caller.
   const YT = 'transcript-segment-view-model,yt-transcript-segment-view-model,ytd-transcript-segment-renderer';
-  const YT_PANEL = 'ytd-transcript-segment-list-renderer,transcript-segment-list-view-model,' +
+  const YT_PANEL = '#segments-container,ytd-transcript-segment-list-renderer,transcript-segment-list-view-model,' +
+    'yt-transcript-segment-list-view-model,.ytwTranscriptSegmentListViewModelHost,' +
     'ytd-transcript-renderer,transcript-view-model,ytd-engagement-panel-section-list-renderer';
   const PANEL = '[data-transcript],#transcript,.transcript,.video-transcript,.transcript-panel,' +
     '.transcript-list,.transcript-container,[aria-label="Transcript" i],[aria-label="Video transcript" i],' +
@@ -12,9 +13,11 @@
   const ROW = '.transcript-segment,.transcript-line,.transcript-item,.transcript-row,.transcript-cue,' +
     '[data-transcript-segment],[data-transcript-row],[role=listitem],li,tr,p';
   const TIME = '.ytwTranscriptSegmentViewModelTimestamp,.ytTranscriptSegmentViewModelTimestamp,' +
-    '.segment-timestamp,#timestamp,.transcript-timestamp,.transcript-time,.timestamp,.timecode,time';
+    '.segment-timestamp,#timestamp,.transcript-timestamp,.transcript-time,.timestamp,.timecode,time,' +
+    '[data-transcript-timestamp]';
   const TEXT = '.segment-text,#segment-text,.transcript-text,.transcript-line-text,[data-transcript-text],' +
-    '.transcript-segment-text,.cue-text,.text,[role=text],.ytAttributedStringHost,.yt-core-attributed-string';
+    '.transcript-segment-text,.cue-text,.text,[role=text],.ytAttributedStringHost,.yt-core-attributed-string,' +
+    '.ytwTranscriptSegmentViewModelSegmentText,.ytTranscriptSegmentViewModelSegmentText';
   const SKIP = '[hidden],[inert],[data-ds-ignore],[data-private],[data-sensitive],[data-1p-ignore],' +
     '[data-lpignore],form,[role=form],[role=textbox],[contenteditable]:not([contenteditable=false]),' +
     'input,textarea,select,script,style,template,code,pre,noscript,' +
@@ -22,6 +25,10 @@
   const RELATED = [YT, YT_PANEL, PANEL, 'video'].join(',');
   const CLOCK = /^(\d{1,4}):([0-5]\d)(?::([0-5]\d))?(?:[.,](\d{1,3}))?$/;
   const MAX_ROWS = 20000;
+  const TIME_ATTRS = Object.fromEntries(['start','end','duration'].map(key => [key,
+    [key, key+'-time'].flatMap(base => ['', 'data-'].flatMap(prefix =>
+      ['ms','seconds','s'].map(unit => [prefix+base+'-'+unit, unit==='ms'?1000:1])))]));
+  const ATTR_KEYS = Object.values(TIME_ATTRS).flat().map(([name]) => name);
   const clean = value => String(value || '').replace(/[\u200b\u200e\u200f\ufeff]/g, '')
     .replace(/\s+/g, ' ').trim();
 
@@ -31,6 +38,48 @@
     const [, first, second, third, fraction] = match;
     const base = third ? +first * 3600 + +second * 60 + +third : +first * 60 + +second;
     return base + (fraction ? Number('0.' + fraction) : 0);
+  }
+
+  // Only public, explicitly unit-labelled times on a rendered cue are usable.
+  // In particular, data-start="123" alone could be seconds or milliseconds.
+  function labelledTime(elements, key) {
+    for (const el of elements) {
+      if (!el) continue;
+      for (const [name, divisor] of TIME_ATTRS[key]) {
+        const raw = el.getAttribute(name);
+        if (raw !== null && /^\d{1,10}(?:\.\d{1,6})?$/.test(raw.trim())) return Number(raw) / divisor;
+      }
+    }
+    return NaN;
+  }
+
+  function jumpTime(link) {
+    if (!link || !visible(link, true)) return NaN;
+    let url;
+    try { url = new URL(link.getAttribute('href'), location.href); } catch { return NaN; }
+    const here = new URL(location.href);
+    if (url.origin !== here.origin || url.pathname !== '/watch' || here.pathname !== '/watch' ||
+        !['https://youtube.com','https://www.youtube.com'].includes(url.origin) ||
+        !here.searchParams.get('v') || url.searchParams.get('v') !== here.searchParams.get('v')) return NaN;
+    const raw = url.searchParams.get('t') ?? new URLSearchParams(url.hash.slice(1)).get('t') ?? '';
+    if (/^\d+(?:\.\d+)?$/.test(raw)) return Number(raw);
+    const m = raw.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d+)?)s)?$/i);
+    return raw && m ? Number(m[1]||0)*3600+Number(m[2]||0)*60+Number(m[3]||0) : NaN;
+  }
+
+  function clockAttribute(el) {
+    const value = el?.matches('time[datetime]') ? el.getAttribute('datetime') : '';
+    const m = value?.match(/^PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+(?:\.\d+)?)S)?$/i);
+    return m && m[0].length > 2 ? Number(m[1]||0)*3600+Number(m[2]||0)*60+Number(m[3]||0) : seconds(value);
+  }
+
+  function bestTime(clockTime, candidates) {
+    // A displayed whole-second marker can round or floor a more precise time.
+    // Ignore metadata pointing to a different sentence or video.
+    const usable = candidates.filter(t => Number.isFinite(t) &&
+      (!Number.isFinite(clockTime) || Math.abs(t-clockTime) < 1));
+    return usable.find(t => !Number.isInteger(t)) ??
+      (Number.isFinite(clockTime) ? clockTime : usable[0]);
   }
 
   function clock(value) {
@@ -65,8 +114,11 @@
 
   function readRow(row, youtube, duration) {
     if (!visible(row)) return;
-    const marker = row.querySelector(TIME) || (youtube && row.querySelector('[aria-hidden=true]'));
-    const body = [...row.querySelectorAll(TEXT)].find(node => node !== marker &&
+    const link = row.closest('a[href]') || row.querySelector('a[href]');
+    const marker = row.querySelector(TIME) || (youtube && [...row.querySelectorAll('[aria-hidden=true]')]
+      .find(el => Number.isFinite(seconds(el.innerText)))) ||
+      (link && Number.isFinite(seconds(link.innerText)) ? link : null);
+    const body = [...row.querySelectorAll(TEXT)].find(node => node !== marker && !marker?.contains(node) &&
       !node.closest('[class*="TimestampA11y"],.sr-only,.visually-hidden') && visible(node));
     let raw, original;
     if (marker) {
@@ -74,25 +126,29 @@
       // accessibility label. Only parse the visible clock, never the label.
       if (!visible(marker, true)) return;
       raw = clean(marker.innerText);
-      if (body && !marker.contains(body)) original = rendered(body, marker);
-      else if (!youtube) original = rendered(row, marker);
-    } else if (!youtube) {
-      // Common public transcript lists with a clock at the start of each row.
-      const parts = clean(row.innerText).match(/^(\[?\d{1,4}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\]?)\s+(.+)$/);
-      if (!parts || row.querySelector(SKIP + ',[aria-hidden=true]')) return;
-      [, raw, original] = parts;
+      if (body) original = rendered(body, marker);
+      else if (!youtube || !row.querySelector('button, [role=button], [aria-live]')) original = rendered(row, marker);
+    } else {
+      // Common transcript lists may place the visible clock directly in the
+      // row, or attach a unit-labelled time to the row and render only text.
+      const parts = rendered(row).match(/^(\[?\d{1,4}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?\]?)\s+(.+)$/);
+      if (parts) [, raw, original] = parts;
+      else if (body) original = rendered(body);
+      else if (!row.querySelector('button, [role=button], [aria-live]')) original = rendered(row);
     }
-    if (!raw || !original || original.length > 1200 || !/[\p{L}\p{N}]/u.test(original)) return;
+    if (!original || original.length > 1200 || !/[\p{L}\p{N}]/u.test(original)) return;
     if (/\b(?:sk-|Bearer\s+|ghp_|AIza|AKIA)[\w.-]{12,}|-----BEGIN .*PRIVATE KEY/i.test(original)) return;
-    const [a, b] = raw.split(/\s*(?:-->|–|—|→|-)\s*/);
-    const start = seconds(a);
-    const end = seconds(b);
+    const [a, b] = (raw || '').split(/\s*(?:-->|–|—|→|-)\s*/);
+    const elements = [row, marker, body];
+    const start = bestTime(seconds(a), [labelledTime(elements, 'start'), clockAttribute(marker), jumpTime(link)]);
     if (!Number.isFinite(start) || start >= duration || start > 604800) return;
+    const until = Math.round((start + labelledTime(elements, 'duration')) * 1e6) / 1e6;
+    const end = bestTime(seconds(b), [labelledTime(elements, 'end'), until]);
     if (b && !(end > start)) return;
     return { start, end: end > start ? end : 0, original };
   }
 
-  function parse(nodes, youtube, duration) {
+  function parse(nodes, youtube, duration, established) {
     const result = [];
     let valid = 0, seen = 0;
     for (const node of nodes) {
@@ -110,14 +166,16 @@
         previous.end = Math.max(previous.end, cue.end);
       } else result.push(cue);
     }
-    if (result.length < 3 || valid < seen * .75) return;
+    // Once identified, the tail of a virtualized list may contain just one
+    // or two remaining rows. Do not weaken detection for a new container.
+    if (result.length < (established ? 1 : 3) || valid < seen * .75) return;
     // Discard chapter outlines and sparse links rather than inventing dialogue.
     const gaps = result.slice(1).map((row, i) => row.start - result[i].start).sort((a, b) => a - b);
     if (gaps[Math.floor((gaps.length - 1) / 2)] > (youtube ? 60 : 25)) return;
     return result;
   }
 
-  function panelContents(duration) {
+  function panelContents(duration, established) {
     const lists = new Map();
     for (const node of document.querySelectorAll(YT)) {
       const holder = node.closest(YT_PANEL) || node.parentElement;
@@ -128,7 +186,7 @@
     let best;
     function consider(panel, nodes, youtube) {
       if (!visible(panel)) return;
-      const rows = parse(nodes, youtube, duration);
+      const rows = parse(nodes, youtube, duration, panel===established);
       if (!rows || best && best.rows.length >= rows.length) return;
       best = { panel, rows, youtube, lang: panel.closest('[lang]')?.lang || '' };
     }
@@ -190,22 +248,33 @@
   }
 
   // Listen for one UI transition. A timeout never causes a second click.
-  function onChange(scope, read) {
+  function onChange(scope, read, signal) {
     const immediate = read();
-    if (immediate) return Promise.resolve(immediate);
+    if (immediate || signal?.aborted) return Promise.resolve(immediate);
     return new Promise(resolve => {
-      const done = value => { clearTimeout(timeout); observer.disconnect(); resolve(value); };
+      const cancel = () => done(null);
+      const done = value => {
+        clearTimeout(timeout);
+        observer.disconnect();
+        signal?.removeEventListener('abort',cancel);
+        resolve(value);
+      };
       const observer = new MutationObserver(() => {
         const value = read();
         if (value) done(value);
       });
       const timeout = setTimeout(() => done(read()), 1500);
+      signal?.addEventListener('abort', cancel, { once:true });
       observer.observe(scope, { childList: true, subtree: true, characterData: true, attributes: true,
         attributeFilter: ['visibility', 'hidden', 'style', 'aria-hidden', 'aria-label', 'disabled'] });
     });
   }
 
-  async function openPanel() {
+  function checkSignal(signal) {
+    if (signal?.aborted) throw new DOMException('已取消打开文字稿。','AbortError');
+  }
+
+  async function openPanel(signal) {
     const id = new URL(location.href).searchParams.get('v');
     if (window.top !== window || !['https://www.youtube.com', 'https://youtube.com'].includes(location.origin) ||
         location.pathname !== '/watch' || !id || !/^[\w-]{1,64}$/.test(id)) {
@@ -215,6 +284,7 @@
     const scope = video?.closest('ytd-watch-flexy') || document.querySelector('ytd-watch-flexy:not([hidden])');
     const route = routeKey();
     const checkPage = () => {
+      checkSignal(signal);
       if (document.hidden || !scope?.isConnected || !video?.isConnected || !scope.contains(video) ||
           scope.closest(SKIP) || (scope.getAttribute('video-id') || id) !== id || routeKey() !== route) {
         throw Error('请等当前视频加载完成后再试。');
@@ -228,40 +298,62 @@
       const expand = transcriptControl(scope, true);
       if (!expand) throw Error(MANUAL);
       expand.click();
-      await onChange(scope, () => opened() || transcriptControl(scope, false));
+      await onChange(scope, () => opened() || transcriptControl(scope, false), signal);
       checkPage();
       if (opened()) return '文字稿已打开。';
       button = transcriptControl(scope, false);
     }
     if (!button) throw Error(MANUAL);
     button.click();
-    const shown = await onChange(scope, opened);
+    const shown = await onChange(scope, opened, signal);
     checkPage();
     if (!shown) throw Error('尚未检测到文字稿。' + MANUAL);
     return '已打开 YouTube 文字稿，正在识别时间码。';
   }
 
   let opening;
-  globalThis.openYiduTranscript = async function () {
-    if (!opening) opening = openPanel().finally(() => { opening = null; });
-    return opening;
+  globalThis.openYiduTranscript = async function (signal) {
+    checkSignal(signal);
+    const route=routeKey();
+    if (!opening || opening.signal?.aborted || route!==opening.route) {
+      const current={signal,route};
+      current.promise=openPanel(signal).finally(() => { if(opening===current) opening=null; });
+      opening=current;
+    }
+    return opening.promise;
   };
 
   globalThis.createTranscriptReader = function createTranscriptReader({ onTimeline, onClear }) {
     let controller, observer, timer, heartbeat, video, media, route, holder;
-    let label = '', lang = '', rows = [], obsolete = null, nextProbe = 0;
+    let label = '', lang = '', rows = [], obsolete = null, nextProbe = 0, largestGap = 0;
     const byTime = new Map();
 
+    function getPanel() {
+      return controller && !document.hidden && visible(holder) ? holder : null;
+    }
     function status() {
+      const duration = Number.isFinite(video?.duration) && video.duration > 0 ? video.duration : 0;
+      const start = rows[0]?.start ?? 0;
+      const end = Math.min(rows.at(-1)?.end ?? 0, duration || Infinity);
+      // Silence and end credits can legitimately lack captions. These are
+      // conservative estimates only, never an assertion of completeness.
+      let coverage = 'unknown';
+      if (rows.length >= MAX_ROWS) coverage = 'partial';
+      else if (duration && rows.length) {
+        const edge = Math.max(2, Math.min(12, duration * .1));
+        const gap = Math.max(8, Math.min(22, duration * .1));
+        coverage = start <= edge && duration-end <= edge && largestGap <= gap ? 'likely' : 'partial';
+      }
       return {
-        enabled: !!controller, count: rows.length, label, visible: !!holder && visible(holder),
-        start: rows[0]?.start ?? 0, end: rows.at(-1)?.end ?? 0
+        enabled: !!controller, count: rows.length, label, visible: !!getPanel(),
+        start, end, duration, coverage
       };
     }
 
     function clear() {
       const had = rows.length > 0;
       rows = [];
+      largestGap = 0;
       label = lang = '';
       byTime.clear();
       holder = null;
@@ -292,7 +384,7 @@
       nextProbe = Date.now() + 3000;
       if (!visible(video) || !area(video) || video.closest('.ad-showing')) return;
       const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : Infinity;
-      const panel = panelContents(duration);
+      const panel = panelContents(duration, rows.length >= 3 ? holder : null);
       if (!panel) { holder = null; return; } // Closing the panel does not discard the loaded timeline.
       const incoming = panel.rows;
       const same = (map, cue) => map.get(cue.start)?.original === cue.original;
@@ -317,6 +409,7 @@
       if (timed.length === rows.length && timed.every((cue, i) =>
         cue.start === rows[i].start && cue.end === rows[i].end && cue.original === rows[i].original)) return;
       rows = timed;
+      largestGap = rows.reduce((value, cue, i) => i ? Math.max(value, cue.start - rows[i-1].end) : 0, 0);
       const span = clock(rows[0].start) + '–' + clock(rows.at(-1).start);
       label = (panel.youtube ? 'YouTube 文字稿' : '网页文字稿') + ' · 已读 ' + rows.length + ' 条 · 时间戳 ' + span;
       onTimeline(rows.map(cue => ({ ...cue })), label);
@@ -344,10 +437,11 @@
       observer = new MutationObserver(changed);
       observer.observe(document.documentElement, {
         subtree: true, childList: true, characterData: true, attributes: true,
-        attributeFilter: ['src', 'hidden', 'aria-hidden', 'visibility', 'open', 'lang', 'data-sensitive', 'data-private']
+        attributeFilter: ['src', 'hidden', 'aria-hidden', 'visibility', 'open', 'lang', 'data-sensitive', 'data-private',
+          'datetime','href',...ATTR_KEYS]
       });
       const options = { signal: controller.signal, capture: true, passive: true };
-      for (const name of ['popstate', 'hashchange', 'loadedmetadata', 'emptied', 'visibilitychange']) {
+      for (const name of ['popstate', 'hashchange', 'loadedmetadata', 'durationchange', 'emptied', 'visibilitychange']) {
         window.addEventListener(name, schedule, options);
       }
       heartbeat = setInterval(() => {
@@ -366,6 +460,6 @@
       timer = holder = video = media = route = obsolete = null;
       clear();
     }
-    return { start, stop, refresh: scan, status };
+    return { start, stop, refresh: scan, status, getPanel };
   };
 })();

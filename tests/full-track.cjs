@@ -136,6 +136,23 @@ const { chromium } = require('playwright');
     assert.deepEqual(await run(() => [sent.flatMap(c => c.texts).length, cap.timeline()[18].translation.endsWith('Changed line.')]),
       [26, true]);
 
+    // The site transcript is rounded to whole seconds. The actual CC is
+    // already showing the adjacent sentence; match it without another call.
+    await run(()=>{
+      const before=sent.length;
+      window.before=before;
+      video.currentTime=15.75;
+      cc.textContent='Line 4.';
+    });
+    await wait(()=>visible[0]===cap.timeline()[4].translation);
+    await run(()=>{video.currentTime=16.1;cc.textContent='Line 3.';});
+    // An unrelated/out-of-range cue must not replace the current sentence.
+    await wait(()=>visible[0]===cap.timeline()[4].translation);
+    await run(()=>{video.currentTime=16.2;cc.textContent='Irrelevant line.';});
+    await page.waitForTimeout(180);
+    assert.equal(await run(()=>sent.length),await run(()=>before));
+    assert.equal(await run(()=>visible[0]===cap.timeline()[4].translation),true);
+    await run(()=>{cc.textContent='Website CC.';});
     // Stop dispatching on quota errors. Preserve the other finished batch and retry only missing rows.
     await run(() => {
       reset(); hold = true;

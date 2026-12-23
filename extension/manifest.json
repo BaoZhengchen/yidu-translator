@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "双语译读 · DeepSeek",
   "short_name": "双语译读",
-  "version": "3.0.2",
+  "version": "3.0.3",
   "minimum_chrome_version": "116",
   "description": "使用自己的 DeepSeek API 翻译网页、选段和视频字幕。支持按站点开启、双语阅读、字幕校准与编辑、断点续译和本机用量统计。",
   "icons": {

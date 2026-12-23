@@ -4,7 +4,7 @@ import {downloadRows,saveText} from './files.js';
 import {features,siteOrigin,readerDefaults,videoDefaults,tones,hosts,remembered,ordinaryTab} from './preferences.js';
 let selectedLayer='general',layers=globalThis.yiduLayers.normalize(),fullTrack=true,whole=false;
 let siteOverride=false,canRemember=false,permission={flags:{},granted:false,asked:false};
-let youtube=false,origin='',rule=[],reader={...readerDefaults},video={...videoDefaults},currentPanel='';
+let autoTranscript=false,youtube=false,origin='',rule=[],reader={...readerDefaults},video={...videoDefaults},currentPanel='';
 let tab,ready=false,allowed=false,busy=false,state=null,mode='bilingual',error='';
 const openSettings=()=>chrome.runtime.openOptionsPage();
 for(const id of ['settings','connect','usage'])$(id).onclick=openSettings;
@@ -43,8 +43,23 @@ function display(next=state){
   }
   $('load').disabled=busy||!allowed;
   $('captionActions').hidden=$('review').hidden=!c?.enabled;
-  $('openTranscript').hidden=!(youtube && c?.enabled && c.fullTrack && !c.file && !c.totalCues);
-  if($('openTranscript').hidden)$('transcriptStatus').hidden=true;
+  const tr=c?.transcript, task=c?.preload;
+  const reading=['reading','opening'].includes(task?.stage);
+  const partial=c?.external && tr?.coverage!=='likely';
+  const startNow=c?.enabled&&c.fullTrack&&c.waitingForPlay;
+  const canRead=youtube&&c?.enabled&&c.fullTrack&&!c.file&&c.trackIndex<0;
+  $('openTranscript').hidden=!(startNow || canRead && (reading||partial||!c.totalCues));
+  $('openTranscript').disabled=!!reading;
+  $('openTranscript').textContent=reading?'正在预读…':startNow?'立即预译':partial?'补读文字稿':'预译整片';
+  $('openTranscript').title=startNow?'保持暂停状态，立即开始预译已有时间轴，按 API 用量计费':'读取可用的文字稿并分批翻译，按 API 用量计费';
+  const text=$('transcriptStatus');
+  const timing=tr?.count && c?.external?
+    '已读 '+formatTime(tr.start)+'–'+formatTime(tr.end)+(tr.duration?' / 全长 '+formatTime(tr.duration):'')+
+    (tr.coverage==='partial'?' · 部分字幕':tr.coverage==='unknown'?' · 范围待确认':''):'';
+  const info=canRead?(task?.message||timing||'实时 CC 等译文后双语同显。预译整片会按用量计费。'):'';
+  text.textContent=info;
+  text.hidden=!info;text.classList.toggle('error',task?.stage==='unavailable');
+  if(c?.enabled&&c.totalCues&&c.fullTrack&&c.source?.includes('等待播放'))$('cstat').textContent='等待播放 · 已读取 '+c.totalCues+' 条';
   $('historyCount').textContent=($('openTranscript').hidden?'已记录 ':'')+(c?.historyCount||0)+' 条 ›';
   $('hstat').textContent=state?.hover?.enabled?'按住 Alt 悬停 · 已译 '+state.hover.done+' 段':'按住 Alt，指向要翻译的段落';
   $('clear').hidden=!c?.file;
@@ -92,6 +107,7 @@ for(const id of features)$(id).onclick=()=>{
 };
 $('retry').onclick=()=>change('refresh');
 $('openTranscript').onclick=async()=>{
+  if(state?.caption?.waitingForPlay)return change('fullTrack',{desired:true});
   const msg=$('transcriptStatus');
   msg.hidden=false;msg.classList.remove('error');msg.textContent='正在查找视频说明中的文字稿…';
   $('openTranscript').disabled=true;
@@ -146,6 +162,7 @@ async function init(){
   const cfg=features.some(id=>active?.[id]?.enabled)?active.settings:saved.config;
   $('target').value=cfg.target;mode=cfg.mode;
   fullTrack=cfg.fullTrack!==false;
+  autoTranscript=!!saved.config.autoTranscript;
   reader=cfg.reader||{...readerDefaults};video=cfg.video||{...videoDefaults};
   layers=globalThis.yiduLayers.normalize(video.layers);
   display(active);
@@ -229,6 +246,8 @@ function fillAppearance(){
   layers=globalThis.yiduLayers.normalize(video.layers);
   for(const k of ['color','background','bottom','offset'])$(k).value=video[k];
   $('swap').checked=layers.reverse;$('fullTrack').checked=fullTrack;
+  $('autoTranscriptBox').hidden=!youtube;
+  $('autoTranscript').checked=autoTranscript;$('autoTranscript').disabled=!fullTrack;
   fillLayer();
   preview();
 }
@@ -314,7 +333,14 @@ $('fullTrack').onchange=async()=>{
   fullTrack=$('fullTrack').checked;
   await change('fullTrack',{desired:fullTrack});
   if(error){fullTrack=!fullTrack;$('fullTrack').checked=fullTrack;report(error,true);}
+  $('autoTranscript').disabled=!fullTrack;
   updateTracks();
+};
+$('autoTranscript').onchange=async()=>{
+  autoTranscript=$('autoTranscript').checked;
+  await change('autoTranscript',{desired:autoTranscript});
+  if(error){autoTranscript=!autoTranscript;$('autoTranscript').checked=autoTranscript;report(error,true);}
+  else report(autoTranscript?'已记住。启用字幕后优先预读 YouTube 文字稿。':'已关闭自动预读。当前已读时间轴仍保留。');
 };
 let liveTimer;
 function liveAppearance(){

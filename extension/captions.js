@@ -110,6 +110,32 @@
     };
   }
 
+  // A transcript may only expose whole seconds. When exact on-screen CC
+  // text matches an adjacent pretranslated cue, use the player’s switch
+  // point instead of anticipating or repeating it at a rounded timestamp.
+  function matchSpokenCue(nearby, cues, time, text) {
+    const words = s => s.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+    const current = words(text);
+    if (current.length < 3 || current === words(oneLine(nearby.active.map(c=>c.original)))) return;
+    const hits=[];
+    for(let i=Math.max(0,nearby.nextIndex-4);i<Math.min(cues.length,nearby.nextIndex+3);i++){
+      const cue=cues[i];
+      if(cue.startTime>time+1 || cue.endTime<time-1)continue;
+      const result=[];
+      let sentence='';
+      for(let j=i;j<Math.min(i+3,cues.length);j++){
+        const part=cues[j];
+        if(j>i && part.startTime-cues[j-1].endTime>1)break;
+        const original=cueText(part);
+        sentence+=words(original);
+        if(!current.startsWith(sentence))break;
+        result.push({original,start:part.startTime,end:part.endTime,index:j});
+        if(sentence===current){hits.push(result);break;}
+      }
+    }
+    if(hits.length===1)nearby.active=hits[0];
+  }
+
   function area(rect) {
     return Math.max(0, Math.min(innerWidth, rect.right) - Math.max(0, rect.left)) *
       Math.max(0, Math.min(innerHeight, rect.bottom) - Math.max(0, rect.top));
@@ -288,6 +314,7 @@
       return {
         enabled, found: !!video, active: !!source, done, source, file: file?.name || '', historyCount: records.length,
         canOffset, tracks, trackIndex: native.indexOf(selected), fullTrack,
+        waitingForPlay: !!(fullTrack && sheet && sheet.ready<sheet.rows.length && !permittedToPrefetch()),
         totalCues: sheet?.rows.length || 0, readyCues: !sheet ? 0 : fullTrack ? sheet.ready :
           sheet.rows.reduce((count, row) => count + Number(!!row.translation || cache.has(row.original)), 0),
         external: file?.external || ''
@@ -666,6 +693,16 @@
       priorModes.set(item, item.mode);
       item.mode = 'hidden';
     }
+    function primeTrack() {
+      if (!fullTrack || file || selected || track || !video.closest(PLAYERS)) return;
+      if (availableTracks().some(t=>t.mode!=='disabled')) return;
+      // A declared track initially exposes no cues until the browser loads it.
+      // Do not guess among different languages when there is no default.
+      const candidates = Array.from(video.querySelectorAll('track[src]')).filter(el=>
+        el.readyState!==3 && ['captions','subtitles'].includes(el.track.kind));
+      const preferred = candidates.find(el=>el.default) || (candidates.length===1?candidates[0]:null);
+      if (preferred) hideNative(preferred.track);
+    }
     function chooseTrack() {
       const tracks = availableTracks();
       if (file || selected) {
@@ -804,6 +841,7 @@
       dim(nodes);
       let current = [], indexed = null;
       const time = video.currentTime;
+      primeTrack();
       const custom = !!(file || selected || (fullTrack && availableTracks().some(t => t.cues?.length)));
       watchLines(!custom || file?.external ? nodes : []);
       if (!custom && (lines.length || (nodes.length && now - lastDom < 5000))) {
@@ -829,6 +867,7 @@
           source = file ? (file.external || '本地字幕') : '视频字幕轨' + (language ? ' · ' + language : '');
           // Avoid floating-point underflow on a seek to the exact starting millisecond.
           const nearby = nearTime(cues, Math.round((time - options.offset) * 1e6) / 1e6);
+          if(file?.external && lines[0] && !options.offset)matchSpokenCue(nearby,cues,time,lines[0]);
           atBoundary(cues, nearby, time - options.offset);
           const plan = indexTrack(file || track, cues, language);
           // Fragmentary web transcripts often cover only the visible list.
@@ -866,16 +905,15 @@
         }
       }
 
-      // One renderer, one original row, one translated row. Never borrow the
-      // original as a stand-in for a pending translation. Keep the original
-      // anchored while a response is in flight, and never pause the player.
+      // Commit one complete cue per paint. A late answer may fill the history
+      // cache, but only the current media time and CC snapshot can reach here.
+      // Never expose one half of a pending pair or stall media playback.
       const rendered = indexed || current.map(text => cache.get(text) || (sameLanguage(text,target,'') ? text : ''));
       const complete = rendered.length && rendered.every(Boolean);
       const combined = complete ? oneLine(rendered) : '';
       const raw = oneLine(current);
-      const first = mode === 'bilingual' && raw !== combined ? raw : '';
-      if (!first && !combined) layer.hide();
-      else layer.show(video, rect, first, combined, options);
+      if (!combined || !raw) layer.hide();
+      else layer.show(video, rect, mode === 'bilingual' && raw !== combined ? raw : '', combined, options);
       notify();
     }
 

@@ -1,6 +1,7 @@
 'use strict';
 // Offline regression for two visual CC rows belonging to one spoken sentence.
 // Synthetic text, a silent local canvas stream, and deferred replies only.
+// Check every animation frame so even a brief English-only flash fails the test.
 const assert = require('node:assert/strict');
 const path = require('node:path');
 const { chromium } = require('playwright');
@@ -78,7 +79,8 @@ async function main() {
         settings: () => settings, changed() {}, error(e) { faults.push(e.message); },
         translate(texts, kind) {
           return new Promise(resolve => sent.push({
-            kind, texts, at:performance.now(), reply: text => resolve([text])
+            kind, texts, at:performance.now(),
+            reply(text) { this.answer = text; resolve([text]); }
           }));
         }
       });
@@ -125,17 +127,34 @@ async function main() {
           time:v.currentTime, paused:paused || +v.paused
         };
       }
-      let monitoring = true;
+      let monitoring = true, translationOnly = false, sampleFrame = 0;
+      const transitions = [];
       function sample() {
         if (!monitoring) return;
-        const hosts = displayed();
-        if (hosts.length > 1 || hosts.length && nativeVisible()) {
-          if (!faults.length) faults.push('A frame contains overlapping subtitle renderers');
+        sampleFrame++;
+        const state = inspect();
+        const [source, translation] = state.lines;
+        if (state.hosts > 1 || state.native) {
+          if (!faults.length) faults.push('A frame contains a second renderer or unsuppressed native CC');
+        }
+        if (!translationOnly) {
+          if (!!source !== !!translation && !faults.length) faults.push('Only one bilingual row was visible at frame ' + sampleFrame);
+          if (source && translation && !sent.some(r => r.texts[0] === source.text && r.answer === translation.text) && !faults.length) {
+            faults.push('Different cues appeared as a pair at frame ' + sampleFrame);
+          }
+          const old = transitions.at(-1);
+          if (!old || old.source !== source?.text || old.translation !== translation?.text) {
+            transitions.push({ frame:sampleFrame, source:source?.text, translation:translation?.text });
+          }
+        } else if (source && !faults.length) {
+          faults.push('Source leaked through translation-only mode');
         }
         requestAnimationFrame(sample);
       }
       window.qa = {
-        player, v, cap, inspect, write, sent, faults,
+        player, v, cap, inspect, write, sent, faults, transitions,
+        clear(){ cc.firstChild.replaceChildren(); },
+        only(){ translationOnly = true; cap.setMode('translation'); },
         dark(){ background = 'black'; paint(); },
         rewrite(){ cc.style.opacity = '1'; },
         timings(){ return sent.map((r,i) => Math.round(r.at - started[i])); },
@@ -168,26 +187,21 @@ async function main() {
       assert.equal(state.lines[1].rows, 1);
       return state;
     };
-    async function pending(index, replace = false, translationOnly = false) {
+    async function pending(index, replace = false) {
       await page.evaluate(([parts, replace]) => qa.write(parts, replace), [samples[index][0], replace]);
       await page.waitForFunction(i => qa.sent.length > i, index);
       const request = await page.evaluate(i => ({ kind:qa.sent[i].kind, texts:qa.sent[i].texts }), index);
       assert.deepEqual(request, { kind:'caption', texts:[text(index)] }, 'send one complete sentence per cue');
       const state = await snapshot();
       assert.equal(state.native, false, 'site CC still visible while waiting');
-      if (translationOnly) assert.equal(state.lines.filter(Boolean).length, 0, 'original or stale translation flashed');
-      else {
-        assert.equal(state.hosts, 1);
-        assert.equal(state.lines[0]?.text, text(index));
-        assert.equal(state.lines[0].rows, 1);
-        assert.ok(!state.lines[1], 'previous translation leaked into the next cue');
-      }
+      assert.equal(state.lines.filter(Boolean).length, 0, 'source or previous translation leaked into a pending cue');
       return state;
     }
     const before = await pending(0);
     await page.waitForFunction(t => qa.v.currentTime > t + .22, before.time);
+    assert.equal((await snapshot()).lines.filter(Boolean).length, 0, 'a delayed reply must not reveal just the original');
     const after = await translated(0);
-    assert.deepEqual(after.lines[0].style, before.lines[0].style, 'source style changed on reply');
+    assert.ok(after.time > before.time, 'playback did not advance while waiting');
     assert.equal(after.lines[0].text, text(0));
     assert.equal(after.lines[0].rows, 1);
     assert.ok(after.lines[0].bottom <= after.lines[1].top + .5, 'source and translation collide');
@@ -195,14 +209,21 @@ async function main() {
     await page.evaluate(() => { qa.dark(); qa.rewrite(); });
     await page.waitForTimeout(100);
     assert.equal((await snapshot()).native, false);
+    await page.evaluate(() => qa.clear());
+    await page.waitForFunction(() => qa.transitions.length >= 3 && !qa.transitions.at(-1).source);
+    assert.equal((await snapshot()).lines.filter(Boolean).length, 0, 'both rows must disappear at the cue boundary');
     await pending(1);
     await pending(2, true);
     await page.evaluate(answer => qa.sent[1].reply(answer), samples[1][1]);
     await page.waitForTimeout(90);
     const latest = await snapshot();
-    assert.equal(latest.lines[0]?.text, text(2));
-    assert.ok(!latest.lines[1], 'a late reply replaced the new cue');
+    assert.equal(latest.lines.filter(Boolean).length, 0, 'a late reply replaced the pending cue');
     await translated(2);
+    await page.waitForFunction(expected => qa.transitions.at(-1)?.translation === expected, samples[2][1]);
+    const events = await page.evaluate(() => qa.transitions.map(t => [t.source || '', t.translation || '']));
+    assert.deepEqual(events, [
+      ['', ''], [text(0), samples[0][1]], ['', ''], [text(2), samples[2][1]]
+    ], 'each transition must contain a complete pair or no subtitle at all');
     await page.evaluate(() => qa.player.requestFullscreen());
     await page.waitForFunction(() => qa.inspect().frame);
     const full = await snapshot();
@@ -210,8 +231,8 @@ async function main() {
     assert.equal(full.native, false);
     assert.deepEqual(full.lines.map(line => line.text), [text(2), samples[2][1]]);
     assert.deepEqual(full.lines.map(line => line.rows), [1, 1]);
-    await page.evaluate(() => qa.cap.setMode('translation'));
-    await pending(3, true, true);
+    await page.evaluate(() => qa.only());
+    await pending(3, true);
     const only = await translated(3);
     assert.equal(only.lines[0], null);
     assert.equal(only.paused, 0, 'the translation must never pause playback');
@@ -224,7 +245,7 @@ async function main() {
     assert.equal(state.hosts, 0);
     assert.deepEqual(faults, []);
     assert.deepEqual(errors, []);
-    console.log('PASS synthetic rolling CC replay, uninterrupted playback, no duplicate layers, fullscreen, restore');
+    console.log('PASS frame-by-frame paired CC, uninterrupted playback, late replies, no duplicate layers, fullscreen, restore');
     console.log('Observed CC change to mock request dispatch in ms (excludes network/model time):',timings.join(', '));
   } finally { await browser.close(); }
 }

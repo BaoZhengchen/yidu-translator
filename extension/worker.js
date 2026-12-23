@@ -4,7 +4,7 @@ import {scripts,changeSite,repair,listSites,allowedAuto,rememberSwitch,getSwitch
 import {languages,model,validModel,buildEngine,request} from './engine.js';
 const {local,session}=chrome.storage;
 const secure=local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'});
-const defaults={target:'zh-CN',mode:'bilingual',model,glossary:'',limit:0,reader:readerDefaults,video:videoDefaults,tone:'natural',fullTrack:true};
+const defaults={target:'zh-CN',mode:'bilingual',model,glossary:'',limit:0,reader:readerDefaults,video:videoDefaults,tone:'natural',fullTrack:true,autoTranscript:false};
 const today=()=>new Date().toLocaleDateString('sv-SE');
 const daily=()=>({date:today(),tokens:0,calls:0});
 const engine=buildEngine(record,async(...args)=>{
@@ -30,11 +30,11 @@ function record(total,kind='other',info={}){
   }).catch(()=>{});
   return writes;
 }
-const toConfig=({target,mode,model,glossary,limit=0,reader,video,tone,fullTrack=true})=>({
-  target,mode,model,glossary,limit:Number(limit),fullTrack:fullTrack!==false,reader:readerOptions(reader),video:videoOptions(video),
+const toConfig=({target,mode,model,glossary,limit=0,reader,video,tone,fullTrack=true,autoTranscript=false})=>({
+  target,mode,model,glossary,limit:Number(limit),fullTrack:fullTrack!==false,autoTranscript:autoTranscript===true,reader:readerOptions(reader),video:videoOptions(video),
   tone:Object.hasOwn(tones,tone)?tone:'natural'
 });
-const toPage=({target,mode,reader,video,fullTrack})=>({target,mode,source:'auto',reader,video,fullTrack});
+const toPage=({target,mode,reader,video,fullTrack,autoTranscript})=>({target,mode,source:'auto',reader,video,fullTrack,autoTranscript});
 async function read(){
   await secure;
   const [saved,temp]=await Promise.all([local.get({...defaults,key:'',day:daily(),usage:{calls:0,tokens:0}}),session.get('key')]);
@@ -110,7 +110,7 @@ async function runNow(id,action,extra={}){
   const {config,key}=await read();
   let before=await status(id);
   if(action==='restore'&&!before)return null;
-  if(!key && !(before?.[action]?.enabled || ['clearFile','prefs','appearance','restore','fullTrack'].includes(action))) {
+  if(!key && !(before?.[action]?.enabled || ['clearFile','prefs','appearance','restore','fullTrack','autoTranscript'].includes(action))) {
     await chrome.runtime.openOptionsPage();
     throw Error('请先连接 DeepSeek。');
   }
@@ -120,9 +120,9 @@ async function runNow(id,action,extra={}){
     await local.set({target:config.target,mode:config.mode});
     if(!before) return null;
   }
-  if(action==='fullTrack'){
-    config.fullTrack=extra.desired===true;
-    await local.set({fullTrack:config.fullTrack});
+  if(action==='fullTrack'||action==='autoTranscript'){
+    config[action]=extra.desired===true;
+    await local.set({[action]:config[action]});
     if(!before)return null;
   }
   if(action==='appearance'){
@@ -213,7 +213,7 @@ async function dispatch(m,sender){
     await Promise.all([local.remove('key'),session.remove('key')]);
     return true;
   }
-  if(['page','caption','hover','prefs','loadFile','clearFile','refresh','appearance','track','restore','fullTrack'].includes(m.action)) return run(m.tab,m.action,m);
+  if(['page','caption','hover','prefs','loadFile','clearFile','refresh','appearance','track','restore','fullTrack','autoTranscript'].includes(m.action)) return run(m.tab,m.action,m);
   throw Error('操作无效。');
 }
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{

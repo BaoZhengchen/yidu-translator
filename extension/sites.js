@@ -1,5 +1,5 @@
 import {siteOrigin,features,remembered,hosts,ordinaryTab} from './preferences.js';
-export const scripts=['page.js','hover.js','layer-styles.js','transcript.js','captions.js','client.js'];
+export const scripts=['page.js','hover.js','layer-styles.js','transcript.js','preload.js','captions.js','client.js'];
 const local=chrome.storage.local;
 const contentId='yidu-opted-sites';
 let changes=Promise.resolve();

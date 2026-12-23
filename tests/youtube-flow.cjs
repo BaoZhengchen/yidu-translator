@@ -81,7 +81,9 @@ async function exercise(){
     await popup.click('#openTranscript');
     await popup.waitForFunction(()=>document.querySelector('#cstat').innerText.includes('已译 10 条'));
     assert.equal(await page.evaluate(()=>opened),1);
-    assert.equal(await popup.isVisible('#openTranscript'),false);
+    // Duration is unknown for this fixture, so never promise complete coverage.
+    assert.equal(await popup.innerText('#openTranscript'),'补读文字稿');
+    assert.match(await popup.innerText('#transcriptStatus'),/已读.*范围待确认/);
     await popup.click('#review');await popup.click('#allCues');
     await popup.waitForFunction(()=>document.querySelectorAll('#lines button').length===10);
     assert.deepEqual((await worker.evaluate(()=>sent))[1],['Station number 0.']);
@@ -93,6 +95,38 @@ async function exercise(){
     });
     for(let n=0;n<50&&!await worker.evaluate(()=>sent.flat().includes('The last station.'));n++)await page.waitForTimeout(60);
     assert.deepEqual((await worker.evaluate(()=>sent)).at(-1),['The last station.']);
+    await popup.click('#back');
+    await popup.click('#showVideo');
+    await popup.check('#autoTranscript');
+    await popup.waitForFunction(async()=> (await chrome.storage.local.get('autoTranscript')).autoTranscript);
+    // A second visit sees the persisted automatic option. Re-create the
+    // page as a new, explicitly synthetic video, without manually opening a panel.
+    await page.addInitScript(()=>{
+      window.opened=0;
+      document.addEventListener('click',e=>{
+        if(!e.target.matches('#description button'))return;
+        opened++;
+        const list=document.createElement('ytd-transcript-segment-list-renderer');
+        list.style.display='block';
+        for(let i=0;i<6;i++){
+          const cue=document.createElement('ytd-transcript-segment-renderer');
+          cue.innerHTML='<span class="segment-timestamp">0:0'+i+'</span><span class="segment-text">On the next trip '+i+'.</span>';
+          list.append(cue);
+        }
+        document.querySelector('ytd-watch-flexy').append(list);
+      });
+    });
+    await page.reload();await page.bringToFront();await popup.reload();
+    await popup.waitForFunction(()=>document.querySelector('#caption').getAttribute('aria-checked')==='true');
+    await page.waitForFunction(()=>window.opened===1);
+    await popup.waitForFunction(()=>document.querySelector('#cstat').innerText.includes('等待播放'));
+    assert.equal((await worker.evaluate(()=>sent.flat())).filter(t=>t.includes('next trip')).length,0);
+    await popup.waitForFunction(()=>document.querySelector('#openTranscript').innerText==='立即预译');
+    await popup.click('#openTranscript');
+    await popup.waitForFunction(()=>document.querySelector('#cstat').innerText.includes('已译 6 条'));
+    assert.equal((await worker.evaluate(()=>sent.flat())).filter(t=>t.includes('next trip')).length,6);
+    assert.equal(await page.evaluate(()=>opened),1);
+    console.log('PASS remembered YouTube loading, paused playback gate, explicit preparation while paused');
     assert.deepEqual(errors,[]);
     console.log('PASS offline watch page: joined CC, manual transcript, immediate cue, whole track, gap fallback');
   }finally{await context.close();}

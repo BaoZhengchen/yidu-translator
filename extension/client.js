@@ -36,9 +36,11 @@
     },
     onClear(){if(caption.status().external)caption.clearTimeline();}
   });
+  const preloader=createYiduPreload({caption,reader:transcripts,settings:()=>config});
   function syncTranscript(){
     const c=caption.status();
     if(c.enabled&&config.fullTrack&&!c.file&&c.trackIndex<0)transcripts.start();else transcripts.stop();
+    preloader.update();
   }
   let manual=false,pausedByUser=false;
   const fallback=new Set();
@@ -53,7 +55,7 @@
     syncTranscript();
   };
   function snapshot(){
-    return {page:page.status(),caption:{...caption.status(),transcript:transcripts.status()},hover:hover.status(),settings:config,
+    return {page:page.status(),caption:{...caption.status(),transcript:transcripts.status(),preload:preloader.status()},hover:hover.status(),settings:config,
       warning:[...new Set(Object.values(warnings))].join(' ')};
   }
   function remove(){clearTimeout(timer);box?.remove();box=null;}
@@ -106,13 +108,7 @@
       if(m.action==='openTranscript'){
         const status=caption.status();
         if(!status.enabled||!config.fullTrack||status.file)throw Error('请先启用视频字幕和整轨预译。');
-        globalThis.openYiduTranscript().then(message=>{
-          if(caption.status().enabled&&config.fullTrack){
-            caption.setFullTrack(true);
-            transcripts.refresh();
-          }
-          reply({message});
-        }).catch(e=>reply({failure:e.message}));
+        preloader.prepare(true).then(message=>reply({message})).catch(e=>reply({failure:e.message}));
         return true;
       }
       if(m.action==='timeline'){reply({rows:caption.timeline()});return;}
@@ -122,6 +118,7 @@
       if(m.action==='resume'){
         if(!pausedByUser){
           if(!Object.values(features).some(f=>f.status().enabled))config=m.settings;
+          else config={...config,autoTranscript:m.settings.autoTranscript};
           for(const name of m.enabled){
             if(!['hover','caption'].includes(name))continue;
             if(!features[name].status().enabled){
@@ -151,6 +148,7 @@
       const old=config;
       if(!Object.values(features).some(f=>f.status().enabled))config=m.settings;
       if(m.action==='prefs')config={...config,mode:m.settings.mode,target:m.settings.target};
+      if(m.action==='caption')config={...config,autoTranscript:m.settings.autoTranscript,fullTrack:m.settings.fullTrack};
       if(Object.hasOwn(features,m.action)){
         delete warnings[m.action];
         automatic.delete(m.action);fallback.delete(m.action);
@@ -159,6 +157,8 @@
         if(on!==feature.status().enabled){
           if(on)feature.start();else feature.stop();
         }
+      }else if(m.action==='autoTranscript'){
+        config={...config,autoTranscript:m.desired===true};
       }else if(m.action==='fullTrack'){
         config={...config,fullTrack:m.desired===true};
         if(!config.fullTrack)caption.clearTimeline();

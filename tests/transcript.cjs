@@ -262,6 +262,96 @@ async function main() {
     assert.deepEqual(errors, []);
     assert.deepEqual(external, []);
     console.log('PASS user-triggered transcript helper, watch page boundaries, duplicate calls and safe fallback');
+
+    // The user can turn subtitles off while YouTube is expanding its description.
+    await run(() => {
+      history.replaceState({}, '', '/watch?v=fixture');
+      window.abortOpen = new AbortController();
+      button('expand', 'More', () => {
+        setTimeout(() => button('forbidden', 'Show transcript', displayed), 60);
+      });
+    });
+    await assert.rejects(run(() => {
+      const response = openYiduTranscript(abortOpen.signal);
+      abortOpen.abort();
+      return response;
+    }), /取消/);
+    await page.waitForTimeout(140);
+    await assert.rejects(run(() => openYiduTranscript(abortOpen.signal)), /取消/);
+    assert.deepEqual(await run(() => clicks.slice(5)), ['expand']);
+    console.log('PASS abort before and during the official description transition');
+
+    // Fresh synthetic video. The panel is deliberately shorter than one row.
+    // The reader must include rendered rows below the fold without scrolling.
+    await run(() => {
+      displayed();
+      window.video = document.querySelector('video');
+      Object.defineProperty(video,'duration',{value:50,configurable:true});
+      window.events=[];
+      window.reader=createTranscriptReader({onTimeline(rows,label) { events.push({rows,label}); }});
+      panel.innerHTML='<div id="segments-container" style="max-height:12px;overflow:auto"></div>';
+      window.list=document.querySelector('#segments-container');
+      window.renderRow=(attrs,marker,label,i)=>'<yt-transcript-segment-view-model style="display:block" '+attrs+'>'+
+        marker+'<div class="ytwTranscriptSegmentViewModelSegmentText">'+label+' '+i+'</div></yt-transcript-segment-view-model>';
+      window.mark = time => '<span class="segment-timestamp" aria-hidden="true">'+time+'</span>';
+      window.link = (href,time) => '<a href="'+href+'">'+time+'</a>';
+      list.innerHTML=
+        renderRow('data-start-ms="250" data-end-ms="1250"',mark('0:00'),'First',0)+
+        renderRow('start-time-ms="1725" duration-ms="800"',mark('0:01'),'Duration',1)+
+        renderRow('data-start-seconds="3.875" end-time-seconds="4.75"',mark('0:03'),'Seconds',2)+
+        renderRow('','<time datetime="PT5.5S">0:05</time>','Time',3)+
+        renderRow('',link('/watch?v=fixture&t=7.25s','0:07'),'Linked',4)+
+        renderRow('',link('/watch?v=fixture#t=0m9.35s','0:09'),'Hash',5)+
+        renderRow('data-start="99999"',link('/watch?v=other&t=10.55s','0:10'),'Different video',6)+
+        renderRow('',link('https://video.test/watch?v=fixture&t=12.22','0:12'),'Wrong origin',7)+
+        renderRow('data-start-ms="5592"',mark('0:13'),'Mismatched start',8)+
+        renderRow('data-start-ms="15180"','','Explicit unit',9);
+      reader.start();
+    });
+    assert.deepEqual((await latest()).rows.map(({start,end})=>[start,end]),[
+      [.25,1.25],[1.725,2.525],[3.875,4.75],[5.5,7.25],[7.25,9.35],[9.35,10],
+      [10,12],[12,13],[13,15.18],[15.18,19.18]
+    ]);
+    assert.deepEqual(await run(()=>{
+      const s=reader.status();
+      return [s.start,s.end,s.count,s.duration,s.coverage,reader.getPanel()===list,list.scrollTop];
+    }),[.25,19.18,10,50,'partial',true,0]);
+    await run(()=>{
+      list.innerHTML=renderRow('data-start-ms="48300"',mark('0:48'),'Last line',10);
+      reader.refresh();
+    });
+    assert.deepEqual(await run(()=>[reader.status().count,reader.status().end,reader.status().coverage]),
+      [11,50,'partial'],'A large gap remains even though the end was reached');
+    await run(()=>{
+      list.innerHTML=[19,24,29,34,39,44].map((second,i)=>renderRow('',mark('0:'+second),'Middle',i)).join('');
+      reader.refresh();
+      reader.refresh();
+    });
+    assert.deepEqual(await run(()=>[reader.status().count,reader.status().coverage,events.length]),
+      [17,'likely',3]);
+    await run(()=>{
+      Object.defineProperty(video,'duration',{value:Infinity,configurable:true});
+      reader.refresh();
+      panel.hidden=true;
+    });
+    assert.deepEqual(await run(()=>{
+      const s=reader.status();
+      return [s.duration,s.coverage,reader.getPanel(),s.count];
+    }),[0,'unknown',null,17]);
+    await run(()=>reader.stop());
+    assert.deepEqual(await run(()=>[reader.status().coverage,reader.status().count,reader.getPanel()]),
+      ['unknown',0,null]);
+    await run(()=>{
+      panel.hidden=false;
+      panel.innerHTML='<div data-transcript><p data-start-ms="215">One</p>'+
+        '<p>0:02 <span class="text">Two</span></p><p data-start-seconds="4.05">Three</p></div>';
+      reader.start();
+    });
+    assert.deepEqual((await latest()).rows.map(r=>[r.original,r.start]),[['One',.215],['Two',2],['Three',4.05]]);
+    await run(()=>reader.stop());
+    assert.deepEqual(errors,[]);
+    assert.deepEqual(external,[]);
+    console.log('PASS precise visible times, current-video links, offscreen rows, tail windows and coverage confidence');
   } finally {
     await browser.close();
   }

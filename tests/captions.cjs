@@ -6,9 +6,12 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 (async () => {
-  const browser = await chromium.launch({ channel: 'chromium', headless: true });
+  const browser = await chromium.launch({ channel: 'chromium', headless: true,
+    args: ['--disable-background-networking', '--disable-component-update',
+      '--disable-features=MediaRouter,CastMediaRouteProvider,DialMediaRouteProvider',
+      '--deny-permission-prompts', '--host-resolver-rules=MAP * ~NOTFOUND'] });
   try {
-    const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+    const page = await browser.newPage({ offline: true, viewport: { width: 1200, height: 800 } });
     const exceptions = [];
     page.on('pageerror', err => exceptions.push(err.message));
     page.setDefaultTimeout(5000);
@@ -65,9 +68,11 @@ const { chromium } = require('playwright');
     });
     await wait(() => calls.length === 1);
     assert.deepEqual(await run(() => [calls[0].kind, calls[0].texts]), ['caption', ['old sentence']]);
+    assert.equal(await run(() => display()), null, 'a pending live cue must not display its source by itself');
+    assert.equal(await run(() => cc.style.opacity), '0');
     await run(() => { video.currentTime = 1.6; cc.firstChild.textContent = 'new sentence'; calls[0].finish(); });
     await wait(() => calls.length === 2);
-    assert.deepEqual(await run(() => display()), ['new sentence',''], 'pending text uses the original layer without the stale response');
+    assert.equal(await run(() => display()), null, 'neither the new source nor a stale translation may leak through');
     assert.deepEqual(await run(() => cap.history().map(r => [r.start, r.original, r.translation])),
       [[.3, 'old sentence', '译 old sentence'], [1.6, 'new sentence', '']]);
     await run(() => calls[1].finish());
@@ -114,9 +119,10 @@ const { chromium } = require('playwright');
       { start: 0, end: 2, original: 'first & next', translation: '' }
     ]);
     assert.equal(await run(() => track.mode), 'hidden');
+    assert.equal(await run(() => display()), null, 'keep both lines hidden until the current track cue is ready');
     assert.equal(await run(() => { cap.seek(53); calls[2].finish(); return video.paused; }), true);
     await wait(() => calls.length === 4);
-    assert.deepEqual(await run(() => display()), ['much later', '']);
+    assert.equal(await run(() => display()), null, 'seeking must not expose the source of an untranslated cue');
     assert.deepEqual(await run(() => calls[3].texts), ['much later']);
     await run(() => { calls[3].finish(); cap.seek(2.2); });
     await wait(() => display()?.[1] === '译 second');
@@ -138,11 +144,13 @@ const { chromium } = require('playwright');
     )), 2);
     await wait(() => calls.length === 5);
     assert.deepEqual(await run(() => calls[4].texts), ['Good evening!']);
+    assert.equal(await run(() => display()), null, 'the same synchronization rule applies to local VTT cues');
     assert.equal(await run(() => cap.loadFile(
       '1\r\n00:00:01,050 --> 00:00:03,500\r\nFirst line\r\nSecond line\r\n\r\n' +
       '2\r\n00:00:04,060 --> 00:00:05,630\r\nLater...', 'example.srt'
     )), 2);
     await wait(() => calls.length === 6);
+    assert.equal(await run(() => display()), null, 'switching files must clear both layers');
     await run(() => { calls[4].finish(); calls[5].finish(); });
     await wait(() => cap.status().done === 2);
     assert.deepEqual(await run(() => display()), ['First line Second line', '译 First line Second line']);
@@ -158,7 +166,11 @@ const { chromium } = require('playwright');
     await wait(() => document.querySelector('[data-ds-ignore]:popover-open') && display());
     await run(() => document.exitFullscreen());
     await run(() => cap.clearFile());
-    await wait(() => cap.status().file === '' && display()?.[0] === 'second');
+    await wait(() => cap.status().file === '' && calls.length === 7);
+    assert.equal(await run(() => display()), null);
+    await run(() => calls[6].finish());
+    await wait(() => display()?.[1] === '译 second');
+    assert.deepEqual(await run(() => display()), ['second', '译 second']);
     assert.deepEqual(await run(() => cap.history().map(r => r.original)), ['second']);
 
     // DOM can use a matching native track for rapid captions, without logging unplayed lines.
